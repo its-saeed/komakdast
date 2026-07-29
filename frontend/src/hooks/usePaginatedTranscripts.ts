@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Transcript, MeetingMetadata, PaginatedTranscriptsResponse, TranscriptSegmentData } from "@/types";
+import { Transcript, MeetingMetadata, PaginatedTranscriptsResponse, TranscriptSegmentData, InterviewAnswer } from "@/types";
 
 const DEFAULT_PAGE_SIZE = 100;
 
@@ -40,12 +40,57 @@ function convertTranscriptsToSegments(transcripts: Transcript[]): TranscriptSegm
     }));
 }
 
+/**
+ * Splice interview-mode AI answers into their anchored position among transcript segments.
+ * Falls back to appending at the end when the anchor is missing or not among the loaded segments
+ * (e.g. it falls on a page that hasn't been loaded yet).
+ */
+function mergeInterviewAnswers(
+    segments: TranscriptSegmentData[],
+    answers: InterviewAnswer[]
+): TranscriptSegmentData[] {
+    if (answers.length === 0) return segments;
+
+    const result = [...segments];
+    const sorted = [...answers].sort(
+        (a, b) => (a.anchor_audio_time ?? Infinity) - (b.anchor_audio_time ?? Infinity)
+    );
+
+    for (const answer of sorted) {
+        const entry: TranscriptSegmentData = {
+            id: `interview-answer-${answer.id}`,
+            timestamp: answer.anchor_audio_time ?? (result[result.length - 1]?.timestamp ?? 0),
+            text: answer.answer,
+            kind: 'ai_answer',
+            question_context: answer.question_context,
+        };
+
+        if (answer.anchor_audio_time == null) {
+            result.push(entry);
+            continue;
+        }
+
+        // Insert right before the first segment that starts after the anchor time
+        let insertIdx = result.length;
+        for (let i = 0; i < result.length; i++) {
+            if (result[i].timestamp > answer.anchor_audio_time) {
+                insertIdx = i;
+                break;
+            }
+        }
+        result.splice(insertIdx, 0, entry);
+    }
+
+    return result;
+}
+
 export function usePaginatedTranscripts({
     meetingId,
     initialTimestamp,
 }: UsePaginatedTranscriptsProps): UsePaginatedTranscriptsReturn {
     const [metadata, setMetadata] = useState<MeetingMetadata | null>(null);
     const [transcripts, setTranscripts] = useState<Transcript[]>([]);
+    const [interviewAnswers, setInterviewAnswers] = useState<InterviewAnswer[]>([]);
     const [totalCount, setTotalCount] = useState(0);
     const [isLoading, setIsLoading] = useState(true);
     const [isLoadingMore, setIsLoadingMore] = useState(false);
@@ -61,6 +106,7 @@ export function usePaginatedTranscripts({
     const reset = useCallback(() => {
         setMetadata(null);
         setTranscripts([]);
+        setInterviewAnswers([]);
         setTotalCount(0);
         setIsLoading(true);
         setIsLoadingMore(false);
@@ -83,6 +129,21 @@ export function usePaginatedTranscripts({
             console.error('Failed to load meeting metadata:', err);
             setError('Failed to load meeting details');
             return null;
+        }
+    }, [meetingId]);
+
+    // Load interview-mode Q&A history for this meeting (small, non-paginated)
+    const loadInterviewAnswers = useCallback(async (): Promise<void> => {
+        if (!meetingId) return;
+
+        try {
+            const data = await invoke<InterviewAnswer[]>('api_get_interview_answers', {
+                meetingId,
+            });
+            setInterviewAnswers(data);
+        } catch (err) {
+            console.error('Failed to load interview answers:', err);
+            // Non-fatal - transcript review still works without Q&A history
         }
     }, [meetingId]);
 
@@ -161,10 +222,11 @@ export function usePaginatedTranscripts({
         try {
             await loadMetadata();
             await loadTranscriptsAtOffset(0, false);
+            await loadInterviewAnswers();
         } finally {
             setIsLoading(false);
         }
-    }, [meetingId, reset, loadMetadata, loadTranscriptsAtOffset]);
+    }, [meetingId, reset, loadMetadata, loadTranscriptsAtOffset, loadInterviewAnswers]);
 
     // Initial load
     useEffect(() => {
@@ -184,18 +246,19 @@ export function usePaginatedTranscripts({
             try {
                 await loadMetadata();
                 await loadTranscriptsAtOffset(0, false);
+                await loadInterviewAnswers();
             } finally {
                 setIsLoading(false);
             }
         };
 
         loadInitial();
-    }, [meetingId, reset, loadMetadata, loadTranscriptsAtOffset]);
+    }, [meetingId, reset, loadMetadata, loadTranscriptsAtOffset, loadInterviewAnswers]);
 
-    // Convert to segments (memoized)
+    // Convert to segments (memoized), with interview-mode AI answers spliced back into position
     const segments = useMemo(() =>
-        convertTranscriptsToSegments(transcripts),
-        [transcripts]
+        mergeInterviewAnswers(convertTranscriptsToSegments(transcripts), interviewAnswers),
+        [transcripts, interviewAnswers]
     );
 
     return {

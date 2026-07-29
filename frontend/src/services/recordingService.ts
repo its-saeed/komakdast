@@ -12,6 +12,7 @@ export interface RecordingState {
   is_recording: boolean;
   is_paused: boolean;
   is_active: boolean;
+  interview_mode: boolean;
   recording_duration: number | null;
   active_duration: number | null;
 }
@@ -105,6 +106,14 @@ export class RecordingService {
     return invoke('resume_recording');
   }
 
+  /**
+   * Enable/disable interview mode (transcribe system audio only), live during a recording
+   * @returns Promise<void>
+   */
+  async setInterviewMode(enabled: boolean): Promise<void> {
+    return invoke('set_interview_mode', { enabled });
+  }
+
   // Event Listeners
 
   /**
@@ -143,6 +152,17 @@ export class RecordingService {
    */
   async onRecordingResumed(callback: () => void): Promise<UnlistenFn> {
     return listen('recording-resumed', callback);
+  }
+
+  /**
+   * Listen for interview-mode-changed event
+   * @param callback - Function to call when interview mode is toggled
+   * @returns Promise that resolves to unlisten function
+   */
+  async onInterviewModeChanged(callback: (enabled: boolean) => void): Promise<UnlistenFn> {
+    return listen<{ enabled: boolean }>('interview-mode-changed', (event) => {
+      callback(event.payload.enabled);
+    });
   }
 
   /**

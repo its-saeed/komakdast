@@ -831,8 +831,17 @@ impl AudioPipeline {
                             // Previous 2x gain was causing excessive limiting/distortion
                             let mixed_with_gain = mixed_clean;
 
-                            // STEP 3: Send mixed audio for transcription (VAD + Whisper)
-                            match self.vad_processor.process_audio(&mixed_with_gain) {
+                            // STEP 3: Send audio for transcription (VAD + Whisper)
+                            // Interview mode: transcribe system audio only (the other participant),
+                            // never the user's own mic. Recording (STEP 4 below) always keeps using
+                            // the mixed signal regardless of interview mode.
+                            let transcription_source: &[f32] = if self.state.is_interview_mode() {
+                                &sys_window
+                            } else {
+                                &mixed_with_gain
+                            };
+
+                            match self.vad_processor.process_audio(transcription_source) {
                                 Ok(speech_segments) => {
                                     for segment in speech_segments {
                                         let duration_ms = segment.end_timestamp_ms - segment.start_timestamp_ms;
@@ -846,7 +855,11 @@ impl AudioPipeline {
                                                 sample_rate: 16000,
                                                 timestamp: segment.start_timestamp_ms / 1000.0,
                                                 chunk_id: self.chunk_id_counter,
-                                                device_type: DeviceType::Microphone,  // Mixed audio
+                                                device_type: if self.state.is_interview_mode() {
+                                                    DeviceType::System
+                                                } else {
+                                                    DeviceType::Microphone // Mixed audio
+                                                },
                                             };
 
                                             if let Err(e) = self.transcription_sender.send(transcription_chunk) {
@@ -916,7 +929,11 @@ impl AudioPipeline {
                             sample_rate: 16000,
                             timestamp: segment.start_timestamp_ms / 1000.0,
                             chunk_id: self.chunk_id_counter,
-                            device_type: DeviceType::Microphone,
+                            device_type: if self.state.is_interview_mode() {
+                                DeviceType::System
+                            } else {
+                                DeviceType::Microphone
+                            },
                         };
 
                         if let Err(e) = self.transcription_sender.send(transcription_chunk) {

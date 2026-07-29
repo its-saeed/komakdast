@@ -7,6 +7,7 @@ import { useRecordingState } from './RecordingStateContext';
 import { transcriptService } from '@/services/transcriptService';
 import { recordingService } from '@/services/recordingService';
 import { indexedDBService } from '@/services/indexedDBService';
+import { invoke } from '@tauri-apps/api/core';
 
 interface TranscriptContextType {
   transcripts: Transcript[];
@@ -20,6 +21,13 @@ interface TranscriptContextType {
   clearTranscripts: () => void;
   currentMeetingId: string | null;
   markMeetingAsSaved: () => Promise<void>;
+  askInterviewQuestion: () => Promise<void>;
+  answerFromScreenshot: (imageBase64: string) => Promise<void>;
+}
+
+interface InterviewAnswerResult {
+  question_context: string;
+  answer: string;
 }
 
 const TranscriptContext = createContext<TranscriptContextType | undefined>(undefined);
@@ -465,12 +473,75 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     };
 
     const fullTranscript = transcripts
-      .map(t => `${formatTime(t.audio_start_time)} ${t.text}`)
+      .map(t => t.kind === 'ai_answer'
+        ? `[AI Answer] Q: ${t.question_context ?? ''}\nA: ${t.text}`
+        : `${formatTime(t.audio_start_time)} ${t.text}`)
       .join('\n');
     navigator.clipboard.writeText(fullTranscript);
 
     toast.success("Transcript copied to clipboard");
   }, [transcripts]);
+
+  // Appends an interview answer (from either the transcript-search Ask flow or
+  // screenshot extraction) as an inline ai_answer Transcript entry, interleaved right
+  // after the last real transcript segment.
+  const appendAiAnswerEntry = useCallback((result: InterviewAnswerResult) => {
+    const realTranscripts = transcriptsRef.current.filter(t => t.kind !== 'ai_answer');
+    const lastReal = realTranscripts[realTranscripts.length - 1];
+    const lastSeq = lastReal?.sequence_id ?? 0;
+
+    const aiEntry: Transcript = {
+      id: `ai-answer-${Date.now()}`,
+      text: result.answer,
+      question_context: result.question_context,
+      timestamp: new Date().toLocaleTimeString(),
+      sequence_id: lastSeq + 0.5,
+      chunk_start_time: lastReal?.chunk_start_time,
+      audio_start_time: lastReal?.audio_end_time ?? lastReal?.audio_start_time,
+      audio_end_time: lastReal?.audio_end_time,
+      kind: 'ai_answer',
+    };
+
+    setTranscripts(prev => {
+      const combined = [...prev, aiEntry];
+      return combined.sort((a, b) => {
+        const chunkTimeDiff = (a.chunk_start_time || 0) - (b.chunk_start_time || 0);
+        if (chunkTimeDiff !== 0) return chunkTimeDiff;
+        return (a.sequence_id || 0) - (b.sequence_id || 0);
+      });
+    });
+  }, []);
+
+  // Interview mode: send the accumulated transcript to the LLM and append its answer inline
+  const askInterviewQuestion = useCallback(async () => {
+    const realTranscripts = transcriptsRef.current.filter(t => t.kind !== 'ai_answer');
+    const transcriptText = realTranscripts.map(t => t.text).join('\n');
+
+    try {
+      const result = await invoke<InterviewAnswerResult>('ask_interview_question', {
+        transcriptText,
+      });
+      appendAiAnswerEntry(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('Failed to ask interview question:', message);
+      toast.error(message || 'Failed to get an answer.');
+    }
+  }, [appendAiAnswerEntry]);
+
+  // Interview mode: extract the question shown in a screenshot and answer it directly.
+  // Errors are intentionally left to the caller (ScreenshotCaptureDialog shows them
+  // inline, mid-flow, rather than as a toast).
+  const answerFromScreenshot = useCallback(async (imageBase64: string) => {
+    const realTranscripts = transcriptsRef.current.filter(t => t.kind !== 'ai_answer');
+    const transcriptContext = realTranscripts.map(t => t.text).join('\n');
+
+    const result = await invoke<InterviewAnswerResult>('extract_and_answer_screenshot_question', {
+      imageBase64,
+      transcriptContext,
+    });
+    appendAiAnswerEntry(result);
+  }, [appendAiAnswerEntry]);
 
   // Force flush buffer (for final transcript processing)
   const flushBuffer = useCallback(() => {
@@ -521,6 +592,8 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     clearTranscripts,
     currentMeetingId,
     markMeetingAsSaved,
+    askInterviewQuestion,
+    answerFromScreenshot,
   };
 
   return (

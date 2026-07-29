@@ -61,6 +61,8 @@ export function TranscriptPanel({
       endTime: t.audio_end_time,
       text: t.text,
       confidence: t.confidence,
+      kind: t.kind,
+      question_context: t.question_context,
     }));
   }, [transcripts, usePagination, segments]);
 

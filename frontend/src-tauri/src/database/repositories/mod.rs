@@ -1,4 +1,6 @@
+pub mod interview_answer;
 pub mod meeting;
+pub mod repo_index;
 pub mod setting;
 pub mod summary;
 pub mod transcript;

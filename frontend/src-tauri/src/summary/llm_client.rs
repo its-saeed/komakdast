@@ -333,7 +333,7 @@ pub async fn generate_summary(
 }
 
 /// Helper function to get provider name for logging
-fn provider_name(provider: &LLMProvider) -> &str {
+pub(crate) fn provider_name(provider: &LLMProvider) -> &str {
     match provider {
         LLMProvider::OpenAI => "OpenAI",
         LLMProvider::Claude => "Claude",

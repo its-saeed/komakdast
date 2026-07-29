@@ -345,4 +345,114 @@ impl SettingsRepository {
 
         Ok(())
     }
+
+    /// Loads interview mode's "Ask" settings (persona prompt + optional model override).
+    /// Returns defaults (use_summary_model: true, everything else None) if no settings row exists yet.
+    pub async fn get_interview_settings(
+        pool: &SqlitePool,
+    ) -> std::result::Result<InterviewSettings, sqlx::Error> {
+        use sqlx::Row;
+
+        let row = sqlx::query(
+            r#"
+            SELECT interviewSystemPrompt, interviewUseSummaryModel, interviewProvider, interviewModel,
+                   interviewVisionUseInterviewModel, interviewVisionProvider, interviewVisionModel,
+                   interviewClipboardWatchEnabled
+            FROM settings
+            WHERE id = '1'
+            LIMIT 1
+            "#,
+        )
+        .fetch_optional(pool)
+        .await?;
+
+        match row {
+            Some(record) => Ok(InterviewSettings {
+                system_prompt: record.get("interviewSystemPrompt"),
+                use_summary_model: record.get("interviewUseSummaryModel"),
+                provider: record.get("interviewProvider"),
+                model: record.get("interviewModel"),
+                vision_use_interview_model: record.get("interviewVisionUseInterviewModel"),
+                vision_provider: record.get("interviewVisionProvider"),
+                vision_model: record.get("interviewVisionModel"),
+                clipboard_watch_enabled: record.get("interviewClipboardWatchEnabled"),
+            }),
+            None => Ok(InterviewSettings::default()),
+        }
+    }
+
+    /// Saves interview mode's "Ask" settings
+    pub async fn save_interview_settings(
+        pool: &SqlitePool,
+        system_prompt: Option<&str>,
+        use_summary_model: bool,
+        provider: Option<&str>,
+        model: Option<&str>,
+        vision_use_interview_model: bool,
+        vision_provider: Option<&str>,
+        vision_model: Option<&str>,
+        clipboard_watch_enabled: bool,
+    ) -> std::result::Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"
+            INSERT INTO settings (id, provider, model, whisperModel, interviewSystemPrompt, interviewUseSummaryModel, interviewProvider, interviewModel, interviewVisionUseInterviewModel, interviewVisionProvider, interviewVisionModel, interviewClipboardWatchEnabled)
+            VALUES ('1', 'openai', 'gpt-4o', 'large-v3', $1, $2, $3, $4, $5, $6, $7, $8)
+            ON CONFLICT(id) DO UPDATE SET
+                interviewSystemPrompt = excluded.interviewSystemPrompt,
+                interviewUseSummaryModel = excluded.interviewUseSummaryModel,
+                interviewProvider = excluded.interviewProvider,
+                interviewModel = excluded.interviewModel,
+                interviewVisionUseInterviewModel = excluded.interviewVisionUseInterviewModel,
+                interviewVisionProvider = excluded.interviewVisionProvider,
+                interviewVisionModel = excluded.interviewVisionModel,
+                interviewClipboardWatchEnabled = excluded.interviewClipboardWatchEnabled
+            "#,
+        )
+        .bind(system_prompt)
+        .bind(use_summary_model)
+        .bind(provider)
+        .bind(model)
+        .bind(vision_use_interview_model)
+        .bind(vision_provider)
+        .bind(vision_model)
+        .bind(clipboard_watch_enabled)
+        .execute(pool)
+        .await?;
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct InterviewSettings {
+    pub system_prompt: Option<String>,
+    #[serde(default = "default_use_summary_model")]
+    pub use_summary_model: bool,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    #[serde(default = "default_use_summary_model")]
+    pub vision_use_interview_model: bool,
+    pub vision_provider: Option<String>,
+    pub vision_model: Option<String>,
+    #[serde(default)]
+    pub clipboard_watch_enabled: bool,
+}
+
+impl Default for InterviewSettings {
+    fn default() -> Self {
+        Self {
+            system_prompt: None,
+            use_summary_model: true,
+            provider: None,
+            model: None,
+            vision_use_interview_model: true,
+            vision_provider: None,
+            vision_model: None,
+            clipboard_watch_enabled: false,
+        }
+    }
+}
+
+fn default_use_summary_model() -> bool {
+    true
 }

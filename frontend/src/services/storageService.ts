@@ -34,17 +34,24 @@ export class StorageService {
    * @param meetingTitle - Title of the meeting
    * @param transcripts - Array of transcript segments
    * @param folderPath - Optional folder path for audio file
+   * @param interviewAnswers - Optional interview-mode AI answer entries (kind: 'ai_answer') to persist alongside the meeting
    * @returns Promise with { meeting_id: string }
    */
   async saveMeeting(
     meetingTitle: string,
     transcripts: Transcript[],
-    folderPath: string | null
+    folderPath: string | null,
+    interviewAnswers?: Transcript[]
   ): Promise<SaveMeetingResponse> {
     return invoke<SaveMeetingResponse>('api_save_transcript', {
       meetingTitle,
       transcripts,
       folderPath,
+      interviewAnswers: interviewAnswers?.map(t => ({
+        question_context: t.question_context ?? '',
+        answer: t.text,
+        anchor_audio_time: t.audio_start_time ?? null,
+      })),
     });
   }
 

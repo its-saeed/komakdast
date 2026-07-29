@@ -16,6 +16,9 @@ export interface Transcript {
   audio_start_time?: number; // Seconds from recording start (e.g., 125.3)
   audio_end_time?: number;   // Seconds from recording start (e.g., 128.6)
   duration?: number;          // Segment duration in seconds (e.g., 3.3)
+  // Interview mode: distinguishes an inline AI answer entry from a normal transcript segment
+  kind?: 'transcript' | 'ai_answer';
+  question_context?: string; // Only set when kind === 'ai_answer'
 }
 
 export interface TranscriptUpdate {
@@ -100,6 +103,16 @@ export interface PaginatedTranscriptsResponse {
   has_more: boolean;
 }
 
+// Interview mode: a persisted Q&A pair, as returned by api_get_interview_answers
+export interface InterviewAnswer {
+  id: string;
+  meeting_id: string;
+  question_context: string;
+  answer: string;
+  anchor_audio_time?: number | null;
+  created_at: string;
+}
+
 // Transcript segment data for virtualized display
 export interface TranscriptSegmentData {
   id: string;
@@ -107,4 +120,7 @@ export interface TranscriptSegmentData {
   endTime?: number; // audio_end_time in seconds
   text: string;
   confidence?: number;
+  // Interview mode: distinguishes an inline AI answer entry from a normal transcript segment
+  kind?: 'transcript' | 'ai_answer';
+  question_context?: string; // Only set when kind === 'ai_answer'
 }

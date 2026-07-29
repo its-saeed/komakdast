@@ -3,13 +3,15 @@
 import { invoke } from '@tauri-apps/api/core';
 import { appDataDir } from '@tauri-apps/api/path';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { Play, Pause, Square, Mic, AlertCircle, X } from 'lucide-react';
+import { Play, Pause, Square, Mic, AlertCircle, X, Headphones, MessageCircleQuestion, Camera } from 'lucide-react';
 import { ProcessRequest, SummaryResponse } from '@/types/summary';
 import { listen } from '@tauri-apps/api/event';
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import Analytics from '@/lib/analytics';
 import { useRecordingState } from '@/contexts/RecordingStateContext';
+import { useTranscripts } from '@/contexts/TranscriptContext';
+import { ScreenshotCaptureDialog } from '@/components/ScreenshotCaptureDialog';
 
 interface RecordingControlsProps {
   isRecording: boolean;
@@ -44,6 +46,8 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
   // Use global recording state context for pause state (syncs with tray operations)
   const recordingState = useRecordingState();
   const isPaused = recordingState.isPaused;
+  const isInterviewMode = recordingState.isInterviewMode;
+  const { askInterviewQuestion } = useTranscripts();
 
   const [showPlayback, setShowPlayback] = useState(false);
   const [recordingPath, setRecordingPath] = useState<string | null>(null);
@@ -53,6 +57,9 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
   const [isStopping, setIsStopping] = useState(false);
   const [isPausing, setIsPausing] = useState(false);
   const [isResuming, setIsResuming] = useState(false);
+  const [isTogglingInterviewMode, setIsTogglingInterviewMode] = useState(false);
+  const [isAsking, setIsAsking] = useState(false);
+  const [isScreenshotDialogOpen, setIsScreenshotDialogOpen] = useState(false);
   const MIN_RECORDING_DURATION = 2000; // 2 seconds minimum recording time
   const [transcriptionErrors, setTranscriptionErrors] = useState(0);
   const [isValidatingModel, setIsValidatingModel] = useState(false);
@@ -236,6 +243,40 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
       setIsResuming(false);
     }
   }, [isRecording, isPaused, isResuming]);
+
+  const handleToggleInterviewMode = useCallback(async () => {
+    if (!isRecording || isTogglingInterviewMode) return;
+
+    const nextEnabled = !isInterviewMode;
+    console.log(`${nextEnabled ? 'Enabling' : 'Disabling'} interview mode...`);
+    setIsTogglingInterviewMode(true);
+
+    try {
+      await invoke('set_interview_mode', { enabled: nextEnabled });
+      // isInterviewMode state now managed by RecordingStateContext via events
+      console.log('Interview mode toggled successfully');
+    } catch (error) {
+      console.error('Failed to toggle interview mode:', error);
+      alert('Failed to toggle interview mode. Please check the console for details.');
+    } finally {
+      setIsTogglingInterviewMode(false);
+    }
+  }, [isRecording, isInterviewMode, isTogglingInterviewMode]);
+
+  const handleAskInterviewQuestion = useCallback(async () => {
+    if (!isRecording || isAsking) return;
+
+    console.log('Asking interview question...');
+    setIsAsking(true);
+
+    try {
+      await askInterviewQuestion();
+    } catch (error) {
+      console.error('Failed to ask interview question:', error);
+    } finally {
+      setIsAsking(false);
+    }
+  }, [isRecording, isAsking, askInterviewQuestion]);
 
   useEffect(() => {
     return () => {
@@ -449,6 +490,69 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                         <TooltipTrigger asChild>
                           <button
                             onClick={() => {
+                              Analytics.trackButtonClick('toggle_interview_mode', 'recording_controls');
+                              handleToggleInterviewMode();
+                            }}
+                            disabled={isTogglingInterviewMode}
+                            className={`w-10 h-10 flex items-center justify-center ${isInterviewMode
+                              ? 'bg-blue-500 border-2 border-blue-500 text-white hover:bg-blue-600'
+                              : 'bg-white border-2 border-gray-300 text-gray-600 hover:border-gray-400 hover:bg-gray-50'
+                              } rounded-full transition-colors relative`}
+                          >
+                            <Headphones size={16} />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          <p>{isInterviewMode ? 'Interview mode on: transcribing other participant only' : 'Enable interview mode (transcribe other participant only)'}</p>
+                        </TooltipContent>
+                      </Tooltip>
+
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            onClick={() => {
+                              Analytics.trackButtonClick('ask_interview_question', 'recording_controls');
+                              handleAskInterviewQuestion();
+                            }}
+                            disabled={isAsking}
+                            className={`w-10 h-10 flex items-center justify-center ${isAsking
+                              ? 'bg-gray-200 border-2 border-gray-300 text-gray-400'
+                              : 'bg-white border-2 border-gray-300 text-gray-600 hover:border-gray-400 hover:bg-gray-50'
+                              } rounded-full transition-colors relative`}
+                          >
+                            {isAsking ? (
+                              <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-gray-600"></div>
+                            ) : (
+                              <MessageCircleQuestion size={16} />
+                            )}
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          <p>Ask AI to answer the last question in the transcript</p>
+                        </TooltipContent>
+                      </Tooltip>
+
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            onClick={() => {
+                              Analytics.trackButtonClick('open_screenshot_capture', 'recording_controls');
+                              setIsScreenshotDialogOpen(true);
+                            }}
+                            className="w-10 h-10 flex items-center justify-center bg-white border-2 border-gray-300 text-gray-600 hover:border-gray-400 hover:bg-gray-50 rounded-full transition-colors relative"
+                          >
+                            <Camera size={16} />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          <p>Capture a screenshot and ask AI about the question shown in it</p>
+                        </TooltipContent>
+                      </Tooltip>
+
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            onClick={() => {
                               Analytics.trackButtonClick('stop_recording', 'recording_controls');
                               handleStopRecording();
                             }}
@@ -527,6 +631,11 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
         </div>
       )} */}
       </div>
+
+      <ScreenshotCaptureDialog
+        open={isScreenshotDialogOpen}
+        onOpenChange={setIsScreenshotDialogOpen}
+      />
     </TooltipProvider>
   );
 };

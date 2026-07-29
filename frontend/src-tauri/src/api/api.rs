@@ -8,7 +8,10 @@ use crate::{
     database::{
         models::MeetingModel,
         repositories::{
-            meeting::MeetingsRepository, setting::SettingsRepository,
+            interview_answer::{InterviewAnswerInput, InterviewAnswerRow, InterviewAnswersRepository},
+            meeting::MeetingsRepository,
+            repo_index::{ActiveRepoIndex, RepoIndexRepository},
+            setting::{InterviewSettings, SettingsRepository},
             transcript::TranscriptsRepository,
         },
     },
@@ -570,6 +573,81 @@ pub async fn api_save_model_config<R: Runtime>(
     )
 }
 
+/// Loads interview mode's "Ask" settings (persona prompt + optional model override)
+#[tauri::command]
+pub async fn api_get_interview_settings<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<InterviewSettings, String> {
+    SettingsRepository::get_interview_settings(state.db_manager.pool())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Saves interview mode's "Ask" settings
+#[tauri::command]
+pub async fn api_save_interview_settings<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    system_prompt: Option<String>,
+    use_summary_model: bool,
+    provider: Option<String>,
+    model: Option<String>,
+    vision_use_interview_model: bool,
+    vision_provider: Option<String>,
+    vision_model: Option<String>,
+    clipboard_watch_enabled: bool,
+) -> Result<serde_json::Value, String> {
+    SettingsRepository::save_interview_settings(
+        state.db_manager.pool(),
+        system_prompt.as_deref(),
+        use_summary_model,
+        provider.as_deref(),
+        model.as_deref(),
+        vision_use_interview_model,
+        vision_provider.as_deref(),
+        vision_model.as_deref(),
+        clipboard_watch_enabled,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(serde_json::json!({ "status": "success" }))
+}
+
+/// Returns the currently active clipboard-indexed repo, if any.
+#[tauri::command]
+pub async fn api_get_active_repo_status<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<ActiveRepoIndex>, String> {
+    RepoIndexRepository::get_active_repo(state.db_manager.pool())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Deletes the currently active repo's local clone and clears its tracked status.
+/// Does not attempt to remove it from codebase-memory-mcp's own cache - re-indexing under
+/// the same fixed project name naturally overwrites it next time.
+#[tauri::command]
+pub async fn api_clear_active_repo<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let pool = state.db_manager.pool();
+
+    if let Some(active) = RepoIndexRepository::get_active_repo(pool)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        let _ = tokio::fs::remove_dir_all(&active.local_path).await;
+    }
+
+    RepoIndexRepository::clear_active_repo(pool)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn api_get_api_key<R: Runtime>(
     _app: AppHandle<R>,
@@ -934,6 +1012,7 @@ pub async fn api_save_transcript<R: Runtime>(
     transcripts: Vec<serde_json::Value>,
     folder_path: Option<String>,
     auth_token: Option<String>,
+    interview_answers: Option<Vec<serde_json::Value>>,
 ) -> Result<serde_json::Value, String> {
     log_info!(
         "api_save_transcript called for meeting: {}, transcripts: {}, folder_path: {:?}, auth_token: {}",
@@ -986,6 +1065,34 @@ pub async fn api_save_transcript<R: Runtime>(
                 "Successfully saved transcript and created meeting with id: {}",
                 meeting_id
             );
+
+            if let Some(answers) = interview_answers {
+                if !answers.is_empty() {
+                    match answers
+                        .into_iter()
+                        .map(serde_json::from_value::<InterviewAnswerInput>)
+                        .collect::<Result<Vec<_>, _>>()
+                    {
+                        Ok(parsed) => {
+                            if let Err(e) =
+                                InterviewAnswersRepository::insert_many(pool, &meeting_id, &parsed)
+                                    .await
+                            {
+                                // Non-fatal: don't fail the whole save over interview answers
+                                log_error!(
+                                    "Failed to persist interview answers for meeting {}: {}",
+                                    meeting_id,
+                                    e
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            log_error!("Invalid interview answer data: {}", e);
+                        }
+                    }
+                }
+            }
+
             Ok(serde_json::json!({
                 "status": "success",
                 "message": "Transcript saved successfully",
@@ -1001,6 +1108,19 @@ pub async fn api_save_transcript<R: Runtime>(
             Err(format!("Failed to save transcript: {}", e))
         }
     }
+}
+
+/// Fetches all interview-mode Q&A pairs saved for a meeting.
+#[tauri::command]
+pub async fn api_get_interview_answers<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    meeting_id: String,
+) -> Result<Vec<InterviewAnswerRow>, String> {
+    let pool = state.db_manager.pool();
+    InterviewAnswersRepository::get_for_meeting(pool, &meeting_id)
+        .await
+        .map_err(|e| format!("Failed to load interview answers: {}", e))
 }
 
 /// Opens the meeting's recording folder in the system file explorer

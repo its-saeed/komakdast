@@ -49,6 +49,8 @@ pub mod anthropic;
 pub mod groq;
 pub mod openrouter;
 pub mod parakeet_engine;
+pub mod repo_index;
+pub mod screenshot;
 pub mod state;
 pub mod summary;
 pub mod tray;
@@ -411,6 +413,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(whisper_engine::parallel_commands::ParallelProcessorState::new())
         .manage(Arc::new(RwLock::new(
             None::<notifications::manager::NotificationManager<tauri::Wry>>,
@@ -606,6 +609,20 @@ pub fn run() {
             audio::recording_commands::resume_recording,
             audio::recording_commands::is_recording_paused,
             audio::recording_commands::get_recording_state,
+            // Interview mode commands
+            audio::recording_commands::set_interview_mode,
+            audio::recording_commands::is_interview_mode_active,
+            summary::interview_commands::ask_interview_question,
+            // Screenshot question extraction commands
+            screenshot::capture::list_capture_targets,
+            screenshot::capture::capture_screenshot,
+            screenshot::permissions::request_screen_capture_permission,
+            summary::interview_commands::extract_and_answer_screenshot_question,
+            // Clipboard-detected repo indexing commands
+            repo_index::check_cbm_installed,
+            api::api_get_active_repo_status,
+            api::api_clear_active_repo,
+            repo_index::commands::clone_and_index_repo,
             audio::recording_commands::get_meeting_folder_path,
             // Reload sync commands (retrieve transcript history and meeting name)
             audio::recording_commands::get_transcript_history,
@@ -637,6 +654,8 @@ pub fn run() {
             api::api_update_profile,
             api::api_get_model_config,
             api::api_save_model_config,
+            api::api_get_interview_settings,
+            api::api_save_interview_settings,
             api::api_get_api_key,
             // api::api_get_auto_generate_setting,
             // api::api_save_auto_generate_setting,
@@ -649,6 +668,7 @@ pub fn run() {
             api::api_get_meeting_transcripts,
             api::api_save_meeting_title,
             api::api_save_transcript,
+            api::api_get_interview_answers,
             api::open_meeting_folder,
             api::test_backend_connection,
             api::debug_backend_connection,

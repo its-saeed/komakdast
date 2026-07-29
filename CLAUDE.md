@@ -44,6 +44,20 @@ pnpm run tauri:dev:metal    # macOS Metal GPU
 pnpm run tauri:dev:cuda     # NVIDIA CUDA
 pnpm run tauri:dev:vulkan   # AMD/Intel Vulkan
 pnpm run tauri:dev:cpu      # CPU-only (no GPU)
+
+# Lint
+pnpm run lint               # next lint (no automated frontend test suite exists)
+```
+
+### Rust Workspace (Cargo)
+
+The repo root `Cargo.toml` is a workspace with two members: `frontend/src-tauri` (the Tauri app, crate name `app_lib`) and `llama-helper` (a standalone llama.cpp-based sidecar binary used for local LLM inference). Run these from the repo root:
+
+```bash
+cargo check -p app_lib                       # Fast type-check of the Tauri backend
+cargo test -p app_lib                        # Run Rust unit tests (#[cfg(test)] modules scattered across audio/, whisper_engine/, etc.)
+cargo test -p app_lib <module>::<test_name>  # Run a single test
+cargo build --release --features metal       # e.g. build with a specific GPU backend, from frontend/src-tauri
 ```
 
 ### Legacy Backend Archive
@@ -96,9 +110,9 @@ Raw Audio (Mic + System)
 
 **Key Insight**: The pipeline performs **professional audio mixing** (RMS-based ducking, clipping prevention) for recording, while simultaneously applying **Voice Activity Detection (VAD)** to send only speech segments to Whisper for transcription.
 
-### Audio Device Modularization (Recently Completed)
+### Audio Device Modularization
 
-**Context**: The audio system was refactored from a monolithic 1028-line `core.rs` file into focused modules. See [AUDIO_MODULARIZATION_PLAN.md](AUDIO_MODULARIZATION_PLAN.md) for details.
+**Context**: The audio system was refactored from a monolithic `core.rs` file into focused modules (see structure below).
 
 ```
 audio/
@@ -127,6 +141,23 @@ audio/
 - Audio capture issues → `capture/microphone.rs` or `capture/system.rs`
 - Mixing/processing problems → `pipeline.rs`
 - Recording workflow → `recording_manager.rs`
+
+**Dead/legacy files — do not edit expecting them to take effect**: `audio/core-old.rs`, `audio/recording_saver_old.rs`, `audio/recording_commands.rs.backup`, `src-tauri/src/lib_old_complex.rs`, and the whole `src-tauri/src/audio_v2/` directory are old implementations kept for reference. None of them are declared as `mod` in `lib.rs` or `audio/mod.rs`, so they are not compiled into the app. If a task looks like it should touch one of these, the live equivalent (e.g. `audio/recording_saver.rs`, `audio/recording_commands.rs`, `lib.rs`) is almost always what's actually running.
+
+### Speech-to-Text Engine Abstraction (Whisper + Parakeet)
+
+The app supports two interchangeable STT backends behind a common provider abstraction in `audio/transcription/`:
+- `provider.rs` — trait shared by both engines
+- `whisper_provider.rs` / `parakeet_provider.rs` — adapters over each engine
+- `engine.rs`, `worker.rs` — engine lifecycle and the worker pool that consumes VAD-filtered audio from the pipeline
+
+`whisper_engine/` wraps `whisper-rs` (see below). `parakeet_engine/` (`parakeet_engine.rs`, `model.rs`) wraps an NVIDIA NeMo Parakeet ONNX model as a faster alternative with comparable accuracy; both are exposed to the frontend via their own `commands.rs`.
+
+### Multi-Provider Summary Generation
+
+`summary/` orchestrates meeting-summary generation and is provider-agnostic: `llm_client.rs` and `service.rs` dispatch to whichever backend the user configured, backed by per-provider modules at the crate root — `anthropic/`, `openai/`, `groq/`, `ollama/`, `openrouter/` — plus a `CustomOpenAIConfig` (in `summary/mod.rs`) for arbitrary OpenAI-compatible endpoints. `processor.rs` handles transcript chunking/token counting, `templates/` + `template_commands.rs` handle structured summary formats. `llama-helper` (workspace member, root `Cargo.toml`) is a separate sidecar binary for local llama.cpp-based inference, independent of Ollama.
+
+Other top-level `src-tauri/src` modules worth knowing about: `api/` (misc Tauri commands, see `api/api.rs`), `analytics/` (opt-in usage analytics via PostHog), `notifications/` (desktop notifications), `console_utils/` (in-app log console).
 
 ### Rust ↔ Frontend Communication (Tauri Architecture)
 
@@ -383,11 +414,10 @@ $env:RUST_LOG="debug"; ./clean_run_windows.bat
 - **Logging Format**: Rust logs should include enough module context to diagnose app behavior
 - **Error Handling**: Rust uses `anyhow::Result`, frontend uses try-catch with user-friendly messages
 - **Naming**: Audio devices use "microphone" and "system" consistently (not "input"/"output")
-- **Git Branches**:
-  - `main`: Stable releases
-  - `fix/*`: Bug fixes
-  - `enhance/*`: Feature enhancements
-  - Current: `fix/audio-mixing` (working on audio pipeline improvements)
+- **Git Branches** (per CONTRIBUTING.md):
+  - `main`: Production/stable releases
+  - `devtest`: Development/integration branch — feature branches are cut from here, and PRs target this branch, not `main`
+  - Feature branches: `feature/*`, `fix/*`, `enhance/*`, cut from `devtest`
 
 ## Key Files Reference
 
@@ -407,3 +437,8 @@ $env:RUST_LOG="debug"; ./clean_run_windows.bat
 
 **Whisper Integration**:
 - [frontend/src-tauri/src/whisper_engine/whisper_engine.rs](frontend/src-tauri/src/whisper_engine/whisper_engine.rs) - Whisper model management and transcription
+
+**Alternative STT & Summary**:
+- [frontend/src-tauri/src/parakeet_engine/parakeet_engine.rs](frontend/src-tauri/src/parakeet_engine/parakeet_engine.rs) - Parakeet (NeMo/ONNX) STT engine
+- [frontend/src-tauri/src/audio/transcription/provider.rs](frontend/src-tauri/src/audio/transcription/provider.rs) - Shared trait for Whisper/Parakeet
+- [frontend/src-tauri/src/summary/service.rs](frontend/src-tauri/src/summary/service.rs) - Summary generation orchestration across LLM providers

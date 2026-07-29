@@ -31,14 +31,17 @@ pub struct CustomOpenAIConfig {
 }
 
 pub mod commands;
+pub mod interview_commands;
 pub(crate) mod language_detection;
 pub mod llm_client;
+pub mod llm_config;
 pub(crate) mod metadata;
 pub mod processor;
 pub mod service;
 pub mod summary_engine;
 pub mod template_commands;
 pub mod templates;
+pub mod vision_client;
 
 // Re-export Tauri commands (with their generated __cmd__ variants)
 pub use commands::{

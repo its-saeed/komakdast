@@ -28,6 +28,7 @@ interface RecordingState {
   isRecording: boolean;           // Is a recording session active
   isPaused: boolean;              // Is the recording paused
   isActive: boolean;              // Is actively recording (recording && !paused)
+  isInterviewMode: boolean;       // Is transcription currently sourced from system audio only
   recordingDuration: number | null;  // Total duration including pauses
   activeDuration: number | null;     // Active recording time (excluding pauses)
 
@@ -61,6 +62,7 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
     isRecording: false,
     isPaused: false,
     isActive: false,
+    isInterviewMode: false,
     recordingDuration: null,
     activeDuration: null,
     status: RecordingStatus.IDLE,  // NEW: Initialize with IDLE status
@@ -93,6 +95,7 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
         isRecording: backendState.is_recording,
         isPaused: backendState.is_paused,
         isActive: backendState.is_active,
+        isInterviewMode: backendState.interview_mode,
         recordingDuration: backendState.recording_duration,
         activeDuration: backendState.active_duration,
       }));
@@ -144,6 +147,7 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
             isRecording: true,
             isPaused: false,
             isActive: true,
+            isInterviewMode: false,
             status: RecordingStatus.RECORDING,  // NEW: Set status to RECORDING
           }));
           startPolling();
@@ -171,6 +175,7 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
               isRecording: false,
               isPaused: false,
               isActive: false,
+              isInterviewMode: false,
               recordingDuration: null,
               activeDuration: null,
             };
@@ -200,6 +205,16 @@ export function RecordingStateProvider({ children }: { children: React.ReactNode
           }));
         });
         unsubscribers.push(unlistenResumed);
+
+        // Interview mode toggled
+        const unlistenInterviewMode = await recordingService.onInterviewModeChanged((enabled) => {
+          console.log('[RecordingStateContext] Interview mode changed event:', enabled);
+          setState(prev => ({
+            ...prev,
+            isInterviewMode: enabled,
+          }));
+        });
+        unsubscribers.push(unlistenInterviewMode);
 
         console.log('[RecordingStateContext] Event listeners set up successfully');
       } catch (error) {

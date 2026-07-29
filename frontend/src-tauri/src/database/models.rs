@@ -96,6 +96,34 @@ pub struct Setting {
     #[sqlx(rename = "customOpenAIConfig")]
     #[serde(rename = "customOpenAIConfig")]
     pub custom_openai_config: Option<String>,
+    /// Interview mode "Ask" settings: editable persona/domain prompt and optional model override
+    #[sqlx(rename = "interviewSystemPrompt")]
+    #[serde(rename = "interviewSystemPrompt")]
+    pub interview_system_prompt: Option<String>,
+    #[sqlx(rename = "interviewUseSummaryModel")]
+    #[serde(rename = "interviewUseSummaryModel")]
+    pub interview_use_summary_model: bool,
+    #[sqlx(rename = "interviewProvider")]
+    #[serde(rename = "interviewProvider")]
+    pub interview_provider: Option<String>,
+    #[sqlx(rename = "interviewModel")]
+    #[serde(rename = "interviewModel")]
+    pub interview_model: Option<String>,
+    /// Screenshot question extraction: optional independent provider/model override for the
+    /// vision (image -> question text) step only
+    #[sqlx(rename = "interviewVisionUseInterviewModel")]
+    #[serde(rename = "interviewVisionUseInterviewModel")]
+    pub interview_vision_use_interview_model: bool,
+    #[sqlx(rename = "interviewVisionProvider")]
+    #[serde(rename = "interviewVisionProvider")]
+    pub interview_vision_provider: Option<String>,
+    #[sqlx(rename = "interviewVisionModel")]
+    #[serde(rename = "interviewVisionModel")]
+    pub interview_vision_model: Option<String>,
+    /// Opt-in clipboard watching for GitHub repo URLs, gated on codebase-memory-mcp being installed
+    #[sqlx(rename = "interviewClipboardWatchEnabled")]
+    #[serde(rename = "interviewClipboardWatchEnabled")]
+    pub interview_clipboard_watch_enabled: bool,
 }
 
 impl Setting {

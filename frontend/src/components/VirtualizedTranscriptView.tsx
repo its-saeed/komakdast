@@ -63,6 +63,25 @@ function cleanStopWords(text: string): string {
     return cleanedText.replace(/\s+/g, ' ').trim();
 }
 
+// Inline "AI Answer" card for interview mode's Ask feature
+const AiAnswerCard = memo(function AiAnswerCard({
+    text,
+    questionContext,
+}: {
+    text: string;
+    questionContext?: string;
+}) {
+    return (
+        <div className="mb-3 pl-3 border-l-4 border-blue-400 bg-blue-50 rounded-r-lg py-2 pr-3">
+            <div className="text-xs font-semibold text-blue-600 mb-1">AI Answer</div>
+            {questionContext && (
+                <div className="text-xs italic text-gray-500 mb-1">Q: {questionContext}</div>
+            )}
+            <p className="text-base text-gray-800 leading-relaxed">{text}</p>
+        </div>
+    );
+});
+
 // Memoized transcript segment component
 const TranscriptSegment = memo(function TranscriptSegment({
     id,
@@ -289,14 +308,18 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                                         transform: `translateY(${virtualRow.start}px)`,
                                     }}
                                 >
-                                    <TranscriptSegment
-                                        id={segment.id}
-                                        timestamp={segment.timestamp}
-                                        text={getDisplayText(segment)}
-                                        confidence={segment.confidence}
-                                        isStreaming={isStreaming}
-                                        showConfidence={showConfidence}
-                                    />
+                                    {segment.kind === 'ai_answer' ? (
+                                        <AiAnswerCard text={segment.text} questionContext={segment.question_context} />
+                                    ) : (
+                                        <TranscriptSegment
+                                            id={segment.id}
+                                            timestamp={segment.timestamp}
+                                            text={getDisplayText(segment)}
+                                            confidence={segment.confidence}
+                                            isStreaming={isStreaming}
+                                            showConfidence={showConfidence}
+                                        />
+                                    )}
                                 </div>
                             );
                         })}
@@ -345,14 +368,18 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                                     animate={{ opacity: 1, y: 0 }}
                                     transition={{ duration: 0.15 }}
                                 >
-                                    <TranscriptSegment
-                                        id={segment.id}
-                                        timestamp={segment.timestamp}
-                                        text={getDisplayText(segment)}
-                                        confidence={segment.confidence}
-                                        isStreaming={isStreaming}
-                                        showConfidence={showConfidence}
-                                    />
+                                    {segment.kind === 'ai_answer' ? (
+                                        <AiAnswerCard text={segment.text} questionContext={segment.question_context} />
+                                    ) : (
+                                        <TranscriptSegment
+                                            id={segment.id}
+                                            timestamp={segment.timestamp}
+                                            text={getDisplayText(segment)}
+                                            confidence={segment.confidence}
+                                            isStreaming={isStreaming}
+                                            showConfidence={showConfidence}
+                                        />
+                                    )}
                                 </motion.div>
                             );
                         })}

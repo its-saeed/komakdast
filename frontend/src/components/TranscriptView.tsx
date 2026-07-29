@@ -184,8 +184,9 @@ export const TranscriptView: React.FC<TranscriptViewProps> = ({ transcripts, isR
       return;
     }
 
-    // Find the latest non-partial transcript
-    const latestTranscript = transcripts
+    // Find the latest non-partial, non-AI-answer transcript
+    const realTranscripts = transcripts.filter(t => t.kind !== 'ai_answer');
+    const latestTranscript = realTranscripts
       .slice(-1)[0];
 
     if (!latestTranscript) return;
@@ -261,6 +262,24 @@ export const TranscriptView: React.FC<TranscriptViewProps> = ({ transcripts, isR
       </AnimatePresence>
 
       {transcripts?.map((transcript, index) => {
+        if (transcript.kind === 'ai_answer') {
+          return (
+            <motion.div
+              key={transcript.id ? `${transcript.id}-${index}` : `transcript-${index}`}
+              initial={{ opacity: 0, y: 5 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.15 }}
+              className="mb-3 pl-3 border-l-4 border-blue-400 bg-blue-50 rounded-r-lg py-2 pr-3"
+            >
+              <div className="text-xs font-semibold text-blue-600 mb-1">AI Answer</div>
+              {transcript.question_context && (
+                <div className="text-xs italic text-gray-500 mb-1">Q: {transcript.question_context}</div>
+              )}
+              <p className="text-base text-gray-800 leading-relaxed">{transcript.text}</p>
+            </motion.div>
+          );
+        }
+
         const isStreaming = streamingTranscript?.id === transcript.id;
         const textToShow = isStreaming ? streamingTranscript.visibleText : transcript.text;
         // Clean up text for display - remove repetitions and filler words

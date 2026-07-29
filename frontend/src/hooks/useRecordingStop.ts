@@ -239,6 +239,10 @@ export function useRecordingStop(
 
         // Get fresh transcript state (ALL transcripts including late ones)
         const freshTranscripts = [...transcriptsRef.current];
+        // Interview-mode AI answer entries are UI-only annotations, not real transcript
+        // segments - keep them out of the persisted transcript text and save them separately.
+        const realTranscripts = freshTranscripts.filter(t => t.kind !== 'ai_answer');
+        const interviewAnswerEntries = freshTranscripts.filter(t => t.kind === 'ai_answer');
 
         // Get folder_path and meeting_name from recording-stopped event
         const folderPath = sessionStorage.getItem('last_recording_folder_path');
@@ -255,8 +259,9 @@ export function useRecordingStop(
         try {
           const responseData = await storageService.saveMeeting(
             savedMeetingName || meetingTitle || 'New Meeting',  // PREFER savedMeetingName (backend source)
-            freshTranscripts,
-            folderPath
+            realTranscripts,
+            folderPath,
+            interviewAnswerEntries
           );
 
           const meetingId = responseData.meeting_id;
@@ -279,7 +284,7 @@ export function useRecordingStop(
             try {
               await detectAndCacheSummaryLanguage(
                 meetingId,
-                freshTranscripts.map(t => t.text)
+                realTranscripts.map(t => t.text)
               );
             } catch (error) {
               console.warn('Failed to detect summary language for new meeting:', error);
