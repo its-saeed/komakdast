@@ -114,7 +114,7 @@ export function PermissionsStep() {
   return (
     <OnboardingContainer
       title="Grant Permissions"
-      description="Meetily needs access to your microphone and system audio to record meetings"
+      description="Meetily needs access to your microphone and system audio to record interviews"
       step={4}
       hideProgress={true}
       showNavigation={allPermissionsGranted}
@@ -127,7 +127,7 @@ export function PermissionsStep() {
           <PermissionRow
             icon={<Mic className="w-5 h-5" />}
             title="Microphone"
-            description="Required to capture your voice during meetings"
+            description="Required to capture your voice during interviews"
             status={permissions.microphone}
             isPending={isPending}
             onAction={handleMicrophoneAction}

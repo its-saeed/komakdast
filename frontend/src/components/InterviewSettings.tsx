@@ -6,9 +6,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Input } from './ui/input';
 import { Label } from './ui/label';
 import { Button } from './ui/button';
+import { Pencil, Trash2, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import Analytics from '@/lib/analytics';
 import { ModelConfig } from './ModelSettingsModal';
+import { ConfirmationModal } from './ConfirmationModel/confirmation-modal';
 
 const DEFAULT_SYSTEM_PROMPT =
   "You're in a Rust programming language interview, try to answer the questions with examples.";
@@ -51,6 +53,229 @@ interface InterviewSettingsDto {
   vision_provider: string | null;
   vision_model: string | null;
   clipboard_watch_enabled: boolean;
+}
+
+interface InterviewRole {
+  id: string;
+  name: string;
+  description: string;
+}
+
+// Named persona presets ("Roles"), managed here and selected per-session in the New
+// Interview setup flow — replaces editing one global system prompt every time.
+function InterviewRolesManager() {
+  const [roles, setRoles] = useState<InterviewRole[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [isCreating, setIsCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newDescription, setNewDescription] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+
+  const loadRoles = async () => {
+    try {
+      const result = await invoke<InterviewRole[]>('api_list_interview_roles');
+      setRoles(result);
+    } catch (error) {
+      console.error('Failed to load interview roles:', error);
+      toast.error('Failed to load roles');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadRoles();
+  }, []);
+
+  const startEdit = (role: InterviewRole) => {
+    setEditingId(role.id);
+    setEditName(role.name);
+    setEditDescription(role.description);
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setEditName('');
+    setEditDescription('');
+  };
+
+  const saveEdit = async (role: InterviewRole) => {
+    const trimmedName = editName.trim();
+    const trimmedDescription = editDescription.trim();
+    if (!trimmedName || !trimmedDescription) {
+      toast.error('Role name and description cannot be empty');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      if (trimmedName !== role.name) {
+        await invoke('api_rename_interview_role', { id: role.id, name: trimmedName });
+      }
+      if (trimmedDescription !== role.description) {
+        await invoke('api_update_interview_role', { id: role.id, description: trimmedDescription });
+      }
+      await loadRoles();
+      cancelEdit();
+      toast.success('Role updated');
+    } catch (error) {
+      console.error('Failed to update role:', error);
+      toast.error('Failed to update role', {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreate = async () => {
+    const trimmedName = newName.trim();
+    const trimmedDescription = newDescription.trim();
+    if (!trimmedName || !trimmedDescription) {
+      toast.error('Role name and description cannot be empty');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await invoke('api_create_interview_role', { name: trimmedName, description: trimmedDescription });
+      await loadRoles();
+      setIsCreating(false);
+      setNewName('');
+      setNewDescription('');
+      toast.success('Role created');
+    } catch (error) {
+      console.error('Failed to create role:', error);
+      toast.error('Failed to create role', {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteConfirm = async () => {
+    if (!deleteTargetId) return;
+    const id = deleteTargetId;
+    setDeleteTargetId(null);
+    try {
+      await invoke('api_delete_interview_role', { id });
+      await loadRoles();
+      toast.success('Role deleted');
+    } catch (error) {
+      console.error('Failed to delete role:', error);
+      toast.error('Failed to delete role', {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  if (loading) {
+    return <div className="text-sm text-gray-500">Loading roles...</div>;
+  }
+
+  return (
+    <div className="space-y-3">
+      {roles.map((role) => (
+        <div key={role.id} className="p-4 border rounded-lg">
+          {editingId === role.id ? (
+            <div className="space-y-2">
+              <Input
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                placeholder="Role name"
+                disabled={saving}
+              />
+              <Textarea
+                value={editDescription}
+                onChange={(e) => setEditDescription(e.target.value)}
+                rows={3}
+                placeholder="Persona/domain description used as the AI's system prompt"
+                disabled={saving}
+              />
+              <div className="flex gap-2">
+                <Button size="sm" onClick={() => saveEdit(role)} disabled={saving}>
+                  {saving ? 'Saving...' : 'Save'}
+                </Button>
+                <Button size="sm" variant="outline" onClick={cancelEdit} disabled={saving}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex-1 min-w-0">
+                <div className="font-medium">{role.name}</div>
+                <div className="text-sm text-gray-600 mt-1">{role.description}</div>
+              </div>
+              <div className="flex items-center gap-1 flex-shrink-0">
+                <button
+                  onClick={() => startEdit(role)}
+                  className="hover:text-blue-600 p-1.5 rounded-md hover:bg-blue-50"
+                  aria-label="Edit role"
+                >
+                  <Pencil className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => setDeleteTargetId(role.id)}
+                  className="hover:text-red-600 p-1.5 rounded-md hover:bg-red-50"
+                  aria-label="Delete role"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ))}
+
+      {isCreating ? (
+        <div className="p-4 border rounded-lg bg-gray-50 space-y-2">
+          <Input
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="Role name (e.g. Backend Rust)"
+            disabled={saving}
+          />
+          <Textarea
+            value={newDescription}
+            onChange={(e) => setNewDescription(e.target.value)}
+            rows={3}
+            placeholder="Persona/domain description used as the AI's system prompt"
+            disabled={saving}
+          />
+          <div className="flex gap-2">
+            <Button size="sm" onClick={handleCreate} disabled={saving}>
+              {saving ? 'Creating...' : 'Create'}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => { setIsCreating(false); setNewName(''); setNewDescription(''); }}
+              disabled={saving}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button variant="outline" onClick={() => setIsCreating(true)} className="gap-1">
+          <Plus className="w-4 h-4" /> Add Role
+        </Button>
+      )}
+
+      <ConfirmationModal
+        isOpen={deleteTargetId !== null}
+        text="Are you sure you want to delete this role? This action cannot be undone."
+        onConfirm={handleDeleteConfirm}
+        onCancel={() => setDeleteTargetId(null)}
+      />
+    </div>
+  );
 }
 
 interface ActiveRepoStatus {
@@ -206,33 +431,34 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
       </div>
 
       <div className="space-y-2">
-        <Label className="block text-sm font-medium text-gray-700">System Prompt</Label>
+        <Label className="block text-sm font-medium text-gray-700">Roles</Label>
         <p className="text-xs text-gray-500">
-          Sets the persona/domain for the AI's answers — e.g. what kind of interview this is.
+          Named personas you pick from when starting a new interview — each sets the domain/persona
+          for the AI's answers (e.g. "Backend Rust", "System Design").
         </p>
-        <Textarea
-          value={systemPrompt}
-          onChange={(e) => setSystemPrompt(e.target.value)}
-          rows={4}
-          placeholder={DEFAULT_SYSTEM_PROMPT}
-          disabled={saving}
-        />
+        <InterviewRolesManager />
       </div>
 
-      <div className="flex items-center justify-between p-4 border rounded-lg">
-        <div className="flex-1">
-          <div className="font-medium">Use the same model as meeting summaries</div>
-          <div className="text-sm text-gray-600">
-            {summaryModelConfig
-              ? `Currently using: ${summaryModelConfig.provider} / ${summaryModelConfig.model}`
-              : 'Reuses whatever provider/model is configured in the Ai Summary tab'}
+      <div className="space-y-2">
+        <Label className="block text-sm font-medium text-gray-700">Ask Answer Model</Label>
+        <p className="text-xs text-gray-500">
+          The model used when you click the Ask button to answer a question from your transcript.
+        </p>
+        <div className="flex items-center justify-between p-4 border rounded-lg">
+          <div className="flex-1">
+            <div className="font-medium">Use the same model as meeting summaries</div>
+            <div className="text-sm text-gray-600">
+              {summaryModelConfig
+                ? `Currently using: ${summaryModelConfig.provider} / ${summaryModelConfig.model}`
+                : 'Reuses whatever provider/model is configured in the Ai Summary tab'}
+            </div>
           </div>
+          <Switch
+            checked={useSummaryModel}
+            onCheckedChange={setUseSummaryModel}
+            disabled={saving}
+          />
         </div>
-        <Switch
-          checked={useSummaryModel}
-          onCheckedChange={setUseSummaryModel}
-          disabled={saving}
-        />
       </div>
 
       {!useSummaryModel && (

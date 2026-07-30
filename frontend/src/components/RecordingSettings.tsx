@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Switch } from '@/components/ui/switch';
+import { Button } from '@/components/ui/button';
 import { FolderOpen } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { DeviceSelection, SelectedDevices } from '@/components/DeviceSelection';
@@ -29,6 +30,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [showRecordingNotification, setShowRecordingNotification] = useState(true);
+  const [requestingSystemAudioPermission, setRequestingSystemAudioPermission] = useState(false);
 
   // Load recording preferences on component mount
   useEffect(() => {
@@ -96,6 +98,33 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     });
   };
 
+  const handleRequestSystemAudioPermission = async () => {
+    setRequestingSystemAudioPermission(true);
+    try {
+      // Attempting to create the Core Audio tap is what triggers macOS's native
+      // permission dialog the first time (same mechanism used during onboarding).
+      // If macOS has already recorded a decision (granted or denied), this won't
+      // re-prompt - only System Settings can change it at that point.
+      const result = await invoke<boolean>('trigger_system_audio_permission_command');
+      if (result) {
+        toast.success('System audio permission request sent', {
+          description: 'If a system dialog appeared, respond to it, then fully quit and restart Meetily for it to take effect.',
+        });
+      } else {
+        toast.error('System audio permission was not granted', {
+          description: 'Enable it in System Settings > Privacy & Security > Audio Recording, then fully quit and restart Meetily.',
+        });
+      }
+    } catch (error) {
+      console.error('Failed to request system audio permission:', error);
+      toast.error('Failed to request system audio permission', {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setRequestingSystemAudioPermission(false);
+    }
+  };
+
   const handleOpenFolder = async () => {
     try {
       await invoke('open_recordings_folder');
@@ -157,7 +186,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
       <div>
         <h3 className="text-lg font-semibold mb-4">Recording Settings</h3>
         <p className="text-sm text-gray-600 mb-6">
-          Configure how your audio recordings are saved during meetings.
+          Configure how your audio recordings are saved during interviews.
         </p>
       </div>
 
@@ -208,7 +237,7 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
       {!preferences.auto_save && (
         <div className="p-4 border rounded-lg bg-yellow-50">
           <div className="text-sm text-yellow-800">
-            Audio recording is disabled. Enable "Save Audio Recordings" to automatically save your meeting audio.
+            Audio recording is disabled. Enable "Save Audio Recordings" to automatically save your interview audio.
           </div>
         </div>
       )}
@@ -225,6 +254,24 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
           checked={showRecordingNotification}
           onCheckedChange={handleNotificationToggle}
         />
+      </div>
+
+      {/* System Audio Permission */}
+      <div className="p-4 border rounded-lg">
+        <div className="font-medium mb-1">System Audio Permission</div>
+        <div className="text-sm text-gray-600 mb-3">
+          macOS requires a separate "Audio Recording" permission (distinct from Screen Recording)
+          to capture the other participant's audio during a call. If recordings are missing the
+          other side, try this.
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleRequestSystemAudioPermission}
+          disabled={requestingSystemAudioPermission}
+        >
+          {requestingSystemAudioPermission ? 'Requesting...' : 'Request System Audio Permission'}
+        </Button>
       </div>
 
       {/* Device Preferences */}

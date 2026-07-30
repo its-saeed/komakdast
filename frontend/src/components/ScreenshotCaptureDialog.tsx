@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Monitor, AppWindow, Camera, Loader2 } from 'lucide-react';
+import { Monitor, AppWindow, Camera, Loader2, AlertTriangle } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from './ui/dialog';
 import { Button } from './ui/button';
 import { useTranscripts } from '@/contexts/TranscriptContext';
@@ -16,9 +16,13 @@ type Step = 'picking' | 'previewing' | 'processing' | 'error';
 interface ScreenshotCaptureDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  // When set, capture this target immediately on open instead of showing the picker -
+  // used by the Camera button's default-capture-target behavior (a session can pre-select
+  // a window in the New Interview setup flow). The picker is still reachable via Retake.
+  defaultTargetId?: string | null;
 }
 
-export function ScreenshotCaptureDialog({ open, onOpenChange }: ScreenshotCaptureDialogProps) {
+export function ScreenshotCaptureDialog({ open, onOpenChange, defaultTargetId }: ScreenshotCaptureDialogProps) {
   const { answerFromScreenshot } = useTranscripts();
 
   const [step, setStep] = useState<Step>('picking');
@@ -27,6 +31,28 @@ export function ScreenshotCaptureDialog({ open, onOpenChange }: ScreenshotCaptur
   const [capturingTargetId, setCapturingTargetId] = useState<string | null>(null);
   const [imageBase64, setImageBase64] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [hasScreenRecordingPermission, setHasScreenRecordingPermission] = useState(true);
+  const [requestingPermission, setRequestingPermission] = useState(false);
+
+  const checkPermission = async () => {
+    try {
+      const granted = await invoke<boolean>('check_screen_recording_permission');
+      setHasScreenRecordingPermission(granted);
+    } catch (error) {
+      console.error('Failed to check screen recording permission:', error);
+    }
+  };
+
+  const handleGrantPermission = async () => {
+    setRequestingPermission(true);
+    try {
+      await invoke('request_screen_capture_permission');
+    } catch (error) {
+      console.error('Failed to request screen recording permission:', error);
+    } finally {
+      setRequestingPermission(false);
+    }
+  };
 
   const loadTargets = async () => {
     setLoadingTargets(true);
@@ -41,19 +67,10 @@ export function ScreenshotCaptureDialog({ open, onOpenChange }: ScreenshotCaptur
     }
   };
 
-  useEffect(() => {
-    if (open) {
-      setStep('picking');
-      setImageBase64(null);
-      setErrorMessage(null);
-      loadTargets();
-    }
-  }, [open]);
-
-  const handleCapture = async (target: CaptureTarget) => {
-    setCapturingTargetId(target.id);
+  const captureFromId = async (targetId: string) => {
+    setCapturingTargetId(targetId);
     try {
-      const base64 = await invoke<string>('capture_screenshot', { targetId: target.id });
+      const base64 = await invoke<string>('capture_screenshot', { targetId });
       setImageBase64(base64);
       setStep('previewing');
     } catch (error) {
@@ -63,6 +80,22 @@ export function ScreenshotCaptureDialog({ open, onOpenChange }: ScreenshotCaptur
       setCapturingTargetId(null);
     }
   };
+
+  useEffect(() => {
+    if (open) {
+      setStep('picking');
+      setImageBase64(null);
+      setErrorMessage(null);
+      checkPermission();
+      loadTargets();
+      if (defaultTargetId) {
+        captureFromId(defaultTargetId);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, defaultTargetId]);
+
+  const handleCapture = (target: CaptureTarget) => captureFromId(target.id);
 
   const handleSend = async () => {
     if (!imageBase64) return;
@@ -93,9 +126,35 @@ export function ScreenshotCaptureDialog({ open, onOpenChange }: ScreenshotCaptur
           <DialogTitle>Capture Interview Question</DialogTitle>
         </DialogHeader>
 
+        {step === 'picking' && !hasScreenRecordingPermission && (
+          <div className="flex items-start gap-2 p-3 border border-amber-200 bg-amber-50 rounded-md text-sm text-amber-800">
+            <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <div className="flex-1">
+              <p>
+                Screen Recording permission isn't granted, so this list may be missing windows.
+                Grant access, then restart Meetily for the full list to appear.
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                className="mt-2"
+                onClick={handleGrantPermission}
+                disabled={requestingPermission}
+              >
+                {requestingPermission ? 'Opening...' : 'Grant Access'}
+              </Button>
+            </div>
+          </div>
+        )}
+
         {step === 'picking' && (
           <div className="space-y-4 max-h-[400px] overflow-y-auto">
-            {loadingTargets ? (
+            {defaultTargetId && capturingTargetId === defaultTargetId ? (
+              <div className="flex items-center justify-center gap-2 text-gray-500 py-8">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span className="text-sm">Capturing default window...</span>
+              </div>
+            ) : loadingTargets ? (
               <div className="flex items-center justify-center gap-2 text-gray-500 py-8">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span className="text-sm">Loading windows and displays...</span>

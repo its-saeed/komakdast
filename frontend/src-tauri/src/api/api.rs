@@ -9,6 +9,7 @@ use crate::{
         models::MeetingModel,
         repositories::{
             interview_answer::{InterviewAnswerInput, InterviewAnswerRow, InterviewAnswersRepository},
+            interview_role::{InterviewRole, InterviewRolesRepository},
             meeting::MeetingsRepository,
             repo_index::{ActiveRepoIndex, RepoIndexRepository},
             setting::{InterviewSettings, SettingsRepository},
@@ -613,6 +614,65 @@ pub async fn api_save_interview_settings<R: Runtime>(
     .map_err(|e| e.to_string())?;
 
     Ok(serde_json::json!({ "status": "success" }))
+}
+
+/// Lists all interview Roles (named persona presets), seeding a "Default" role the first
+/// time the table is empty so the New Interview setup flow always has at least one option.
+#[tauri::command]
+pub async fn api_list_interview_roles<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<InterviewRole>, String> {
+    InterviewRolesRepository::list(state.db_manager.pool())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn api_create_interview_role<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    name: String,
+    description: String,
+) -> Result<InterviewRole, String> {
+    InterviewRolesRepository::create(state.db_manager.pool(), &name, &description)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn api_rename_interview_role<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<(), String> {
+    InterviewRolesRepository::rename(state.db_manager.pool(), &id, &name)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn api_update_interview_role<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    description: String,
+) -> Result<(), String> {
+    InterviewRolesRepository::update_description(state.db_manager.pool(), &id, &description)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn api_delete_interview_role<R: Runtime>(
+    _app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    InterviewRolesRepository::delete(state.db_manager.pool(), &id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Returns the currently active clipboard-indexed repo, if any.

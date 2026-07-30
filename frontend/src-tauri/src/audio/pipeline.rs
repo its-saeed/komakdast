@@ -680,7 +680,6 @@ impl AudioCapture {
 pub struct AudioPipeline {
     receiver: mpsc::UnboundedReceiver<AudioChunk>,
     transcription_sender: mpsc::UnboundedSender<AudioChunk>,
-    state: Arc<RecordingState>,
     vad_processor: ContinuousVadProcessor,
     sample_rate: u32,
     chunk_id_counter: u64,
@@ -700,7 +699,6 @@ impl AudioPipeline {
     pub fn new(
         receiver: mpsc::UnboundedReceiver<AudioChunk>,
         transcription_sender: mpsc::UnboundedSender<AudioChunk>,
-        state: Arc<RecordingState>,
         target_chunk_duration_ms: u32,
         sample_rate: u32,
         mic_device_name: String,
@@ -747,7 +745,6 @@ impl AudioPipeline {
         Self {
             receiver,
             transcription_sender,
-            state,
             vad_processor,
             sample_rate,
             chunk_id_counter: 0,
@@ -832,14 +829,10 @@ impl AudioPipeline {
                             let mixed_with_gain = mixed_clean;
 
                             // STEP 3: Send audio for transcription (VAD + Whisper)
-                            // Interview mode: transcribe system audio only (the other participant),
+                            // Transcription is sourced from system audio only (the interviewer),
                             // never the user's own mic. Recording (STEP 4 below) always keeps using
-                            // the mixed signal regardless of interview mode.
-                            let transcription_source: &[f32] = if self.state.is_interview_mode() {
-                                &sys_window
-                            } else {
-                                &mixed_with_gain
-                            };
+                            // the mixed signal.
+                            let transcription_source: &[f32] = &sys_window;
 
                             match self.vad_processor.process_audio(transcription_source) {
                                 Ok(speech_segments) => {
@@ -855,11 +848,7 @@ impl AudioPipeline {
                                                 sample_rate: 16000,
                                                 timestamp: segment.start_timestamp_ms / 1000.0,
                                                 chunk_id: self.chunk_id_counter,
-                                                device_type: if self.state.is_interview_mode() {
-                                                    DeviceType::System
-                                                } else {
-                                                    DeviceType::Microphone // Mixed audio
-                                                },
+                                                device_type: DeviceType::System,
                                             };
 
                                             if let Err(e) = self.transcription_sender.send(transcription_chunk) {
@@ -929,11 +918,7 @@ impl AudioPipeline {
                             sample_rate: 16000,
                             timestamp: segment.start_timestamp_ms / 1000.0,
                             chunk_id: self.chunk_id_counter,
-                            device_type: if self.state.is_interview_mode() {
-                                DeviceType::System
-                            } else {
-                                DeviceType::Microphone
-                            },
+                            device_type: DeviceType::System,
                         };
 
                         if let Err(e) = self.transcription_sender.send(transcription_chunk) {
@@ -999,7 +984,6 @@ impl AudioPipelineManager {
         let mut pipeline = AudioPipeline::new(
             audio_receiver,
             transcription_sender,
-            state.clone(),
             target_chunk_duration_ms,
             sample_rate,
             mic_device_name,

@@ -37,7 +37,7 @@ export default function AnalyticsDataModal({ isOpen, onClose, onConfirmDisable }
               <Info className="w-5 h-5 text-green-600 mt-0.5 flex-shrink-0" />
               <div className="text-sm text-green-800">
                 <p className="font-semibold mb-1">Your Privacy is Protected</p>
-                <p>Analytics is off by default. If you enable it, we collect <strong>anonymous usage data only</strong>. No meeting content, names, file paths, or personal information is ever collected.</p>
+                <p>Analytics is off by default. If you enable it, we collect <strong>anonymous usage data only</strong>. No interview content, names, file paths, or personal information is ever collected.</p>
               </div>
             </div>
           </div>
@@ -57,9 +57,9 @@ export default function AnalyticsDataModal({ isOpen, onClose, onConfirmDisable }
               <p className="text-xs text-gray-500 mt-2 italic">Helps us understand which models users prefer</p>
             </div>
 
-            {/* Meeting Metrics */}
+            {/* Interview Metrics */}
             <div className="border border-gray-200 rounded-lg p-4">
-              <h4 className="font-semibold text-gray-900 mb-2">2. Anonymous Meeting Metrics</h4>
+              <h4 className="font-semibold text-gray-900 mb-2">2. Anonymous Interview Metrics</h4>
               <ul className="text-sm text-gray-700 space-y-1 ml-4">
                 <li>• Recording duration (e.g., "125 seconds")</li>
                 <li>• Pause duration (e.g., "5 seconds")</li>
@@ -107,9 +107,9 @@ export default function AnalyticsDataModal({ isOpen, onClose, onConfirmDisable }
           <div className="bg-red-50 border border-red-200 rounded-lg p-4">
             <h4 className="font-semibold text-red-900 mb-2">What We DON'T Collect:</h4>
             <ul className="text-sm text-red-800 space-y-1 ml-4">
-              <li>• ❌ Meeting names or titles</li>
-              <li>• ❌ File names, file paths, or meeting folders</li>
-              <li>• ❌ Meeting transcripts or content</li>
+              <li>• ❌ Interview names or titles</li>
+              <li>• ❌ File names, file paths, or interview folders</li>
+              <li>• ❌ Interview transcripts or content</li>
               <li>• ❌ Audio recordings</li>
               <li>• ❌ Device names (only types: Bluetooth/Wired)</li>
               <li>• ❌ Personal information</li>

@@ -57,6 +57,7 @@ export function useRecordingStop(
     clearTranscripts,
     meetingTitle,
     markMeetingAsSaved,
+    getCondensedTranscriptForRecap,
   } = useTranscripts();
 
   const {
@@ -270,6 +271,15 @@ export function useRecordingStop(
             throw new Error('No meeting ID received from save operation');
           }
 
+          // If this was a long interview that triggered a rolling summary, hand the
+          // condensed transcript off to the Interview Recap auto-generation (same app
+          // session, read once and removed - see meeting-details' useSummaryGeneration)
+          // instead of letting it re-fetch and use the full raw transcript.
+          const condensedTranscript = getCondensedTranscriptForRecap();
+          if (condensedTranscript) {
+            sessionStorage.setItem(`interview_condensed_transcript_${meetingId}`, condensedTranscript);
+          }
+
           let shouldDetectSummaryLanguage = false;
           try {
             shouldDetectSummaryLanguage = !(await applyPinnedSummaryLanguageToMeeting(meetingId));
@@ -434,6 +444,7 @@ export function useRecordingStop(
     clearTranscripts,
     meetingTitle,
     markMeetingAsSaved,
+    getCondensedTranscriptForRecap,
     refetchMeetings,
     setCurrentMeeting,
     setMeetings,

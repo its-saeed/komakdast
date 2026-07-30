@@ -381,16 +381,6 @@ impl RecordingManager {
         self.state.is_active()
     }
 
-    /// Enable/disable interview mode (transcribe system audio only, live-toggleable)
-    pub fn set_interview_mode(&self, enabled: bool) {
-        self.state.set_interview_mode(enabled);
-    }
-
-    /// Check if interview mode is currently enabled
-    pub fn is_interview_mode(&self) -> bool {
-        self.state.is_interview_mode()
-    }
-
     /// Get recording statistics
     pub fn get_stats(&self) -> super::recording_state::RecordingStats {
         self.state.get_stats()

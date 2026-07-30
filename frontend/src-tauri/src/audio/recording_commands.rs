@@ -989,41 +989,6 @@ pub async fn is_recording_paused() -> bool {
     }
 }
 
-/// Enable/disable interview mode (transcribe system audio only), live during a recording
-#[tauri::command]
-pub async fn set_interview_mode<R: Runtime>(app: AppHandle<R>, enabled: bool) -> Result<(), String> {
-    if !IS_RECORDING.load(Ordering::SeqCst) {
-        return Err("No recording is currently active".to_string());
-    }
-
-    let manager_guard = RECORDING_MANAGER.lock().unwrap();
-    if let Some(manager) = manager_guard.as_ref() {
-        manager.set_interview_mode(enabled);
-
-        app.emit(
-            "interview-mode-changed",
-            serde_json::json!({ "enabled": enabled }),
-        )
-        .map_err(|e| e.to_string())?;
-
-        info!("Interview mode set to {}", enabled);
-        Ok(())
-    } else {
-        Err("No recording manager found".to_string())
-    }
-}
-
-/// Check if interview mode is currently active
-#[tauri::command]
-pub async fn is_interview_mode_active() -> bool {
-    let manager_guard = RECORDING_MANAGER.lock().unwrap();
-    if let Some(manager) = manager_guard.as_ref() {
-        manager.is_interview_mode()
-    } else {
-        false
-    }
-}
-
 /// Get detailed recording state
 #[tauri::command]
 pub async fn get_recording_state() -> serde_json::Value {
@@ -1035,7 +1000,6 @@ pub async fn get_recording_state() -> serde_json::Value {
             "is_recording": is_recording,
             "is_paused": manager.is_paused(),
             "is_active": manager.is_active(),
-            "interview_mode": manager.is_interview_mode(),
             "recording_duration": manager.get_recording_duration(),
             "active_duration": manager.get_active_recording_duration(),
             "total_pause_duration": manager.get_total_pause_duration(),
@@ -1046,7 +1010,6 @@ pub async fn get_recording_state() -> serde_json::Value {
             "is_recording": is_recording,
             "is_paused": false,
             "is_active": false,
-            "interview_mode": false,
             "recording_duration": null,
             "active_duration": null,
             "total_pause_duration": 0.0,

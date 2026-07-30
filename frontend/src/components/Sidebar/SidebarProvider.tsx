@@ -65,7 +65,7 @@ export const useSidebar = () => {
 };
 
 export function SidebarProvider({ children }: { children: React.ReactNode }) {
-  const [currentMeeting, setCurrentMeeting] = useState<CurrentMeeting | null>({ id: 'intro-call', title: '+ New Call' });
+  const [currentMeeting, setCurrentMeeting] = useState<CurrentMeeting | null>({ id: 'intro-call', title: '+ New Interview' });
   const [isCollapsed, setIsCollapsed] = useState(true);
   const [meetings, setMeetings] = useState<CurrentMeeting[]>([]);
   const [sidebarItems, setSidebarItems] = useState<SidebarItem[]>([]);
@@ -116,7 +116,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
   const baseItems: SidebarItem[] = [
     {
       id: 'meetings',
-      title: 'Meeting Notes',
+      title: 'Interviews',
       type: 'folder' as const,
       children: [
         ...meetings.map(meeting => ({ id: meeting.id, title: meeting.title, type: 'file' as const }))
@@ -132,7 +132,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
   // Update current meeting when on home page
   useEffect(() => {
     if (pathname === '/') {
-      setCurrentMeeting({ id: 'intro-call', title: '+ New Call' });
+      setCurrentMeeting({ id: 'intro-call', title: '+ New Interview' });
     }
     setSidebarItems(baseItems);
   }, [pathname]);
@@ -141,6 +141,14 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setSidebarItems(baseItems);
   }, [meetings]);
+
+  // Auto-collapse to a slim rail while a recording is active (full width goes to the
+  // transcript/AI response panels), auto-expand again once it stops. Only fires on the
+  // isRecording transition edge, so a manual toggleCollapse() during the session isn't
+  // fought until the next start/stop.
+  useEffect(() => {
+    setIsCollapsed(isRecording);
+  }, [isRecording]);
 
   // Function to handle recording toggle from sidebar
   const handleRecordingToggle = () => {

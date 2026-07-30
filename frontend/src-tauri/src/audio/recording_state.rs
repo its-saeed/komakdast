@@ -97,7 +97,6 @@ pub struct RecordingState {
     is_recording: AtomicBool,
     is_paused: AtomicBool,
     is_reconnecting: AtomicBool,  // NEW: Attempting to reconnect to device
-    interview_mode: AtomicBool,  // NEW: When true, transcription is sourced from system audio only
 
     // Audio devices
     microphone_device: Mutex<Option<Arc<AudioDevice>>>,
@@ -133,7 +132,6 @@ impl RecordingState {
             is_recording: AtomicBool::new(false),
             is_paused: AtomicBool::new(false),
             is_reconnecting: AtomicBool::new(false),
-            interview_mode: AtomicBool::new(false),
             microphone_device: Mutex::new(None),
             system_device: Mutex::new(None),
             disconnected_device: Mutex::new(None),
@@ -163,7 +161,6 @@ impl RecordingState {
     pub fn stop_recording(&self) {
         self.is_recording.store(false, Ordering::SeqCst);
         self.is_paused.store(false, Ordering::SeqCst);
-        self.interview_mode.store(false, Ordering::SeqCst);
         // Clear pause tracking when stopping
         *self.pause_start.lock().unwrap() = None;
         // CRITICAL: Clear audio sender to close the pipeline channel
@@ -220,16 +217,6 @@ impl RecordingState {
 
     pub fn is_active(&self) -> bool {
         self.is_recording() && !self.is_paused()
-    }
-
-    // Interview mode: when enabled, transcription is sourced from system audio only
-    pub fn set_interview_mode(&self, enabled: bool) {
-        self.interview_mode.store(enabled, Ordering::SeqCst);
-        log::info!("Interview mode set to {}", enabled);
-    }
-
-    pub fn is_interview_mode(&self) -> bool {
-        self.interview_mode.load(Ordering::SeqCst)
     }
 
     // Reconnection state management
@@ -409,7 +396,6 @@ impl RecordingState {
     pub fn cleanup(&self) {
         self.stop_recording();
         self.stop_reconnecting();
-        self.interview_mode.store(false, Ordering::SeqCst);
         *self.microphone_device.lock().unwrap() = None;
         *self.system_device.lock().unwrap() = None;
         *self.disconnected_device.lock().unwrap() = None;
@@ -434,7 +420,6 @@ impl Default for RecordingState {
             is_recording: AtomicBool::new(false),
             is_paused: AtomicBool::new(false),
             is_reconnecting: AtomicBool::new(false),
-            interview_mode: AtomicBool::new(false),
             microphone_device: Mutex::new(None),
             system_device: Mutex::new(None),
             disconnected_device: Mutex::new(None),

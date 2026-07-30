@@ -37,22 +37,25 @@ export function TranscriptPanel({
   const { checkPermissions, isChecking, hasSystemAudio, hasMicrophone } = usePermissionCheck();
   const isLinux = useIsLinux();
 
-  // Convert transcripts to segments for virtualized view
+  // Convert transcripts to segments for virtualized view - AI answers now render in
+  // their own dedicated AiResponsePanel, so this stays pure speech-to-text.
   const segments = useMemo(() =>
-    transcripts.map(t => ({
-      id: t.id,
-      timestamp: t.audio_start_time ?? 0,
-      endTime: t.audio_end_time,
-      text: t.text,
-      confidence: t.confidence,
-      kind: t.kind,
-      question_context: t.question_context,
-    })),
+    transcripts
+      .filter(t => t.kind !== 'ai_answer')
+      .map(t => ({
+        id: t.id,
+        timestamp: t.audio_start_time ?? 0,
+        endTime: t.audio_end_time,
+        text: t.text,
+        confidence: t.confidence,
+        kind: t.kind,
+        question_context: t.question_context,
+      })),
     [transcripts]
   );
 
   return (
-    <div ref={transcriptContainerRef} className="w-full border-r border-gray-200 bg-white flex flex-col overflow-y-auto">
+    <div ref={transcriptContainerRef} className="w-full bg-white flex flex-col overflow-y-auto">
       {/* Title area - Sticky header */}
       <div className="sticky top-0 z-10 bg-white p-4 border-gray-200">
         <div className="flex flex-col space-y-3">
@@ -103,8 +106,9 @@ export function TranscriptPanel({
         </div>
       )}
 
-      {/* Transcript content */}
-      <div className="pb-20">
+      {/* Transcript content - bottom padding accounts for the fixed repo strip / capture
+          preview / recording controls stack, which grew taller with the enlarged preview */}
+      <div className="pb-56">
         <div className="flex justify-center">
           <div className="w-2/3 max-w-[750px]">
             <VirtualizedTranscriptView

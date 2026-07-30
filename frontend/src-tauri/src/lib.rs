@@ -609,14 +609,16 @@ pub fn run() {
             audio::recording_commands::resume_recording,
             audio::recording_commands::is_recording_paused,
             audio::recording_commands::get_recording_state,
-            // Interview mode commands
-            audio::recording_commands::set_interview_mode,
-            audio::recording_commands::is_interview_mode_active,
+            // Interview Ask commands
             summary::interview_commands::ask_interview_question,
+            summary::interview_commands::summarize_transcript_chunk,
+            summary::interview_commands::extract_interview_questions,
+            summary::interview_commands::answer_detected_question,
             // Screenshot question extraction commands
             screenshot::capture::list_capture_targets,
             screenshot::capture::capture_screenshot,
             screenshot::permissions::request_screen_capture_permission,
+            screenshot::permissions::check_screen_recording_permission,
             summary::interview_commands::extract_and_answer_screenshot_question,
             // Clipboard-detected repo indexing commands
             repo_index::check_cbm_installed,
@@ -656,6 +658,11 @@ pub fn run() {
             api::api_save_model_config,
             api::api_get_interview_settings,
             api::api_save_interview_settings,
+            api::api_list_interview_roles,
+            api::api_create_interview_role,
+            api::api_rename_interview_role,
+            api::api_update_interview_role,
+            api::api_delete_interview_role,
             api::api_get_api_key,
             // api::api_get_auto_generate_setting,
             // api::api_save_auto_generate_setting,

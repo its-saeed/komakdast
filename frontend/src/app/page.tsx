@@ -12,6 +12,9 @@ import { StatusOverlays } from '@/app/_components/StatusOverlays';
 import Analytics from '@/lib/analytics';
 import { SettingsModals } from './_components/SettingsModal';
 import { TranscriptPanel } from './_components/TranscriptPanel';
+import { AiResponsePanel } from '@/components/AiResponsePanel';
+import { RepoStatusStrip } from '@/components/RepoStatusStrip';
+import { CaptureTargetPreview } from '@/components/CaptureTargetPreview';
 import { useModalState } from '@/hooks/useModalState';
 import { useRecordingStateSync } from '@/hooks/useRecordingStateSync';
 import { useRecordingStart } from '@/hooks/useRecordingStart';
@@ -41,7 +44,7 @@ export default function Home() {
   const { setIsMeetingActive, isCollapsed: sidebarCollapsed, refetchMeetings } = useSidebar();
   const { modals, messages, showModal, hideModal } = useModalState(transcriptModelConfig);
   const { isRecordingDisabled, setIsRecordingDisabled } = useRecordingStateSync(isRecording, setIsRecordingState, setIsMeetingActive);
-  const { handleRecordingStart } = useRecordingStart(isRecording, setIsRecordingState, showModal);
+  const { handleRecordingStart } = useRecordingStart(setIsRecordingState, showModal);
 
   // Get handleRecordingStop function and setIsStopping (state comes from global context)
   const { handleRecordingStop, setIsStopping } = useRecordingStop(
@@ -124,12 +127,12 @@ export default function Home() {
       const result = await recoverMeeting(meetingId);
 
       if (result.success) {
-        toast.success('Meeting recovered successfully!', {
+        toast.success('Interview recovered successfully!', {
           description: result.audioRecoveryStatus?.status === 'success'
             ? 'Transcripts and audio recovered'
             : 'Transcripts recovered (no audio available)',
           action: result.meetingId ? {
-            label: 'View Meeting',
+            label: 'View Interview',
             onClick: () => {
               router.push(`/meeting-details?id=${result.meetingId}`);
             }
@@ -153,7 +156,7 @@ export default function Home() {
         }
       }
     } catch (error) {
-      toast.error('Failed to recover meeting', {
+      toast.error('Failed to recover interview', {
         description: error instanceof Error ? error.message : 'Unknown error occurred',
       });
       throw error;
@@ -213,11 +216,34 @@ export default function Home() {
         onLoadPreview={loadMeetingTranscripts}
       />
       <div className="flex flex-1 overflow-hidden">
-        <TranscriptPanel
-          isProcessingStop={isProcessingStop}
-          isStopping={isStopping}
-          showModal={showModal}
-        />
+        <div className="flex-1 min-w-0 border-r border-gray-200">
+          <TranscriptPanel
+            isProcessingStop={isProcessingStop}
+            isStopping={isStopping}
+            showModal={showModal}
+          />
+        </div>
+
+        <div className="flex-1 min-w-0">
+          <AiResponsePanel />
+        </div>
+
+        {/* Repo status strip + live capture-target preview - only while permissions are granted or already recording */}
+        {(hasMicrophone || isRecording) &&
+          status !== RecordingStatus.PROCESSING_TRANSCRIPTS &&
+          status !== RecordingStatus.SAVING && (
+            <div
+              className="fixed bottom-32 left-0 right-0 z-10 flex items-start gap-3 pr-4 transition-[margin] duration-300"
+              style={{
+                marginLeft: sidebarCollapsed ? '4rem' : '16rem'
+              }}
+            >
+              <div className="flex-1 min-w-0">
+                <RepoStatusStrip />
+              </div>
+              <CaptureTargetPreview />
+            </div>
+          )}
 
         {/* Recording controls - only show when permissions are granted or already recording and not showing status messages */}
         {(hasMicrophone || isRecording) &&

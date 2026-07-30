@@ -608,7 +608,21 @@ export function useSummaryGeneration({
       }
     }
 
-    const summaryPayload = buildSummaryTranscriptPayload(allTranscripts);
+    // A long interview may have generated a rolling summary during the session (see
+    // TranscriptContext's rolling-summary tracking) - if so, prefer that condensed
+    // transcript over the full raw one for this first auto-generation, so the recap
+    // doesn't need its own separate compression pass. One-shot: read once and cleared,
+    // so a later manual "Regenerate" always uses the full raw transcript.
+    const condensedTranscriptKey = `interview_condensed_transcript_${meeting.id}`;
+    const condensedTranscript = sessionStorage.getItem(condensedTranscriptKey);
+
+    const summaryPayload = condensedTranscript
+      ? { transcriptText: condensedTranscript, transcriptTexts: [condensedTranscript] }
+      : buildSummaryTranscriptPayload(allTranscripts);
+
+    if (condensedTranscript) {
+      sessionStorage.removeItem(condensedTranscriptKey);
+    }
 
     await processSummary({
       ...summaryPayload,

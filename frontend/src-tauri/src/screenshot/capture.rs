@@ -56,7 +56,15 @@ fn list_capture_targets_blocking() -> Result<Vec<CaptureTarget>, String> {
         if width == 0 || height == 0 {
             continue;
         }
-        let title = window.title().to_string();
+        // Some windows legitimately have no OS-level title (common for utility/single-
+        // window apps) - fall back to the owning app's name instead of dropping the
+        // window outright, so it still shows up in the picker.
+        let raw_title = window.title().to_string();
+        let title = if raw_title.trim().is_empty() {
+            window.app_name().to_string()
+        } else {
+            raw_title
+        };
         if title.trim().is_empty() {
             continue;
         }

@@ -124,3 +124,14 @@ export interface TranscriptSegmentData {
   kind?: 'transcript' | 'ai_answer';
   question_context?: string; // Only set when kind === 'ai_answer'
 }
+
+// Live question detection: a question surfaced from the transcript (or a screenshot, reserved
+// for future unification) that hasn't been answered/dismissed yet. No 'answered' status - once
+// answered, the item is removed from the pending list since its answer already renders in the
+// normal Q&A list via appendAiAnswerEntry.
+export interface DetectedQuestion {
+  id: string;
+  text: string;
+  source: 'transcript' | 'screenshot';
+  status: 'pending' | 'answering';
+}

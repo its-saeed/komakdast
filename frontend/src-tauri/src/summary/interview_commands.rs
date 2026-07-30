@@ -38,6 +38,16 @@ const ASK_JSON_INSTRUCTIONS: &str = r#"You are given a transcript excerpt from a
 /// text response, no JSON, since there's no "find the question" step to verify.
 const ASK_SPECIFIC_QUESTION_INSTRUCTIONS: &str = "Answer the specific question given below concisely and helpfully, using the persona/context above if provided. Use the transcript excerpt as optional supporting context only if relevant - the question itself is authoritative. Respond in plain text with just the answer: no JSON, no markdown code fences, no restating the question.";
 
+/// System prompt for the rolling-summary compression step used on long interviews (see
+/// `summarize_transcript_chunk`). Plain text response, no JSON.
+const ROLLING_SUMMARY_SYSTEM_PROMPT: &str = "You are compressing a running interview transcript into a concise summary for later reference. Preserve every distinct question asked and the key points of each answer given. Be terse - this summary will be combined with more recent raw transcript text, not read on its own. Respond in plain text only: no markdown code fences, no headers, no preamble.";
+
+/// Fixed find-questions-as-JSON contract for `extract_interview_questions`. The `updates`
+/// field lets the model connect a newly-completed question back to an already-detected
+/// PENDING one (by its exact original text) instead of reporting a fresh duplicate when a
+/// question happens to straddle two extraction cycles.
+const EXTRACT_QUESTIONS_JSON_INSTRUCTIONS: &str = r#"You are monitoring a live interview transcript incrementally, a small NEW excerpt at a time. You may also be given a list of PENDING questions already detected earlier in this session but not yet answered. Identify distinct, complete questions asked by the interviewer in the NEW excerpt only. For each one: if it clarifies, extends, or corrects one of the PENDING questions, set "updates" to that pending question's exact original text; if it is new and unrelated to any pending question, set "updates" to null. Do not re-report a pending question the NEW excerpt doesn't affect - simply omit it. Ignore filler, rhetorical asides, and incomplete trailing fragments. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"questions": [{"text": "<question text>", "updates": "<exact pending text or null>"}]}. If no new or updated question is present, respond exactly with: {"questions": []}"#;
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct InterviewAnswer {
     pub question_context: String,
@@ -50,11 +60,48 @@ struct AskLlmResponse {
     answer: Option<String>,
 }
 
+/// One question found by `extract_interview_questions` - `updates`, when present, names the
+/// exact text of an already-`pending` `DetectedQuestion` (frontend-side) that this refines,
+/// so the frontend can replace it in place instead of adding a duplicate.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtractedQuestionItem {
+    pub text: String,
+    pub updates: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExtractQuestionsLlmResponse {
+    questions: Vec<ExtractedQuestionItem>,
+}
+
+/// Resolves the persona/domain instruction to use, in priority order: the current
+/// session's selected Role (if one was picked in the New Interview setup flow) → the
+/// vestigial `interview_settings.system_prompt` fallback (pre-Roles sessions) → the
+/// hardcoded default.
+fn resolve_persona<'a>(role_prompt: Option<&'a str>, settings_prompt: Option<&'a str>) -> &'a str {
+    role_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| settings_prompt.map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or(ASK_SYSTEM_PROMPT_PREFIX_DEFAULT)
+}
+
+/// Splices the session's optional extra context (e.g. company/job description from the
+/// New Interview setup flow) in as a labeled paragraph ahead of the rest of the prompt.
+fn with_session_context(user_prompt: String, session_context: Option<&str>) -> String {
+    match session_context.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ctx) => format!("Session context: {ctx}\n\n{user_prompt}"),
+        None => user_prompt,
+    }
+}
+
 #[tauri::command]
 pub async fn ask_interview_question<R: Runtime>(
     app: AppHandle<R>,
     state: tauri::State<'_, AppState>,
     transcript_text: String,
+    role_prompt: Option<String>,
+    session_context: Option<String>,
 ) -> Result<InterviewAnswer, String> {
     let trimmed = transcript_text.trim();
     if trimmed.is_empty() {
@@ -78,12 +125,7 @@ pub async fn ask_interview_question<R: Runtime>(
         .await
         .map_err(|e| format!("Failed to load interview settings: {e}"))?;
 
-    let persona = interview_settings
-        .system_prompt
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(ASK_SYSTEM_PROMPT_PREFIX_DEFAULT);
+    let persona = resolve_persona(role_prompt.as_deref(), interview_settings.system_prompt.as_deref());
     let system_prompt = format!("{persona}\n\n{ASK_JSON_INSTRUCTIONS}");
 
     let (resolved, model_name) = resolve_interview_llm_config(pool).await?;
@@ -93,6 +135,7 @@ pub async fn ask_interview_question<R: Runtime>(
         Some(context) => format!("{truncated}\n\n{context}"),
         None => truncated.to_string(),
     };
+    let user_prompt = with_session_context(user_prompt, session_context.as_deref());
 
     let app_data_dir = app.path().app_data_dir().ok();
     let client = Client::new();
@@ -139,17 +182,14 @@ async fn answer_specific_question(
     app_data_dir: Option<&PathBuf>,
     question: &str,
     transcript_context: &str,
+    role_prompt: Option<&str>,
+    session_context: Option<&str>,
 ) -> Result<InterviewAnswer, String> {
     let interview_settings = SettingsRepository::get_interview_settings(pool)
         .await
         .map_err(|e| format!("Failed to load interview settings: {e}"))?;
 
-    let persona = interview_settings
-        .system_prompt
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(ASK_SYSTEM_PROMPT_PREFIX_DEFAULT);
+    let persona = resolve_persona(role_prompt, interview_settings.system_prompt.as_deref());
     let system_prompt = format!("{persona}\n\n{ASK_SPECIFIC_QUESTION_INSTRUCTIONS}");
 
     let trimmed_context = transcript_context.trim();
@@ -173,6 +213,7 @@ async fn answer_specific_question(
         Some(context) => format!("{user_prompt}\n\n{context}"),
         None => user_prompt,
     };
+    let user_prompt = with_session_context(user_prompt, session_context);
 
     let (resolved, model_name) = resolve_interview_llm_config(pool).await?;
     let client = Client::new();
@@ -209,6 +250,8 @@ pub async fn extract_and_answer_screenshot_question<R: Runtime>(
     state: tauri::State<'_, AppState>,
     image_base64: String,
     transcript_context: String,
+    role_prompt: Option<String>,
+    session_context: Option<String>,
 ) -> Result<InterviewAnswer, String> {
     let pool = state.db_manager.pool();
 
@@ -230,5 +273,176 @@ pub async fn extract_and_answer_screenshot_question<R: Runtime>(
     }
 
     let app_data_dir = app.path().app_data_dir().ok();
-    answer_specific_question(pool, app_data_dir.as_ref(), trimmed_question, &transcript_context).await
+    answer_specific_question(
+        pool,
+        app_data_dir.as_ref(),
+        trimmed_question,
+        &transcript_context,
+        role_prompt.as_deref(),
+        session_context.as_deref(),
+    )
+    .await
+}
+
+/// Compresses a chunk of raw transcript text into a short summary, optionally folding in
+/// a previous rolling summary so context accumulates rather than resetting each call. Used
+/// by the frontend to keep long interviews' Ask/screenshot context within a reasonable size
+/// without blindly truncating older parts of the conversation (see `TranscriptContext.tsx`'s
+/// rolling-summary tracking). Reuses the same interview text model as Ask itself.
+#[tauri::command]
+pub async fn summarize_transcript_chunk<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    text: String,
+    previous_summary: Option<String>,
+) -> Result<String, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("No transcript text to summarize.".to_string());
+    }
+
+    let pool = state.db_manager.pool();
+    let (resolved, model_name) = resolve_interview_llm_config(pool).await?;
+
+    let user_prompt = match previous_summary.as_deref().map(str::trim) {
+        Some(prev) if !prev.is_empty() => format!(
+            "Previous summary so far:\n{prev}\n\nNew transcript text to fold in:\n{trimmed}"
+        ),
+        _ => format!("Transcript text to summarize:\n{trimmed}"),
+    };
+
+    let app_data_dir = app.path().app_data_dir().ok();
+    let client = Client::new();
+
+    let raw = generate_summary(
+        &client,
+        &resolved.provider,
+        &model_name,
+        &resolved.api_key,
+        ROLLING_SUMMARY_SYSTEM_PROMPT,
+        &user_prompt,
+        resolved.ollama_endpoint.as_deref(),
+        resolved.custom_openai_endpoint.as_deref(),
+        resolved.custom_openai_max_tokens,
+        resolved.custom_openai_temperature,
+        resolved.custom_openai_top_p,
+        app_data_dir.as_ref(),
+        None,
+    )
+    .await?;
+
+    Ok(clean_llm_markdown_output(&raw))
+}
+
+/// Extracts distinct interviewer questions from a small NEW increment of transcript,
+/// called on a debounce timer from the frontend (see `TranscriptContext.tsx`'s live
+/// question detection). `pending_questions` carries the text of questions already
+/// detected but not yet answered, so the model can report an `updates` link instead of a
+/// duplicate when the new excerpt completes/clarifies one of them. Runs silently in the
+/// background (not user-initiated) - an empty result is a normal, successful `Ok(vec![])`,
+/// not an error.
+#[tauri::command]
+pub async fn extract_interview_questions<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    transcript_text: String,
+    pending_questions: Vec<String>,
+    role_prompt: Option<String>,
+    session_context: Option<String>,
+) -> Result<Vec<ExtractedQuestionItem>, String> {
+    let trimmed = transcript_text.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let truncated = if trimmed.len() > MAX_TRANSCRIPT_CHARS {
+        let start = trimmed.len() - MAX_TRANSCRIPT_CHARS;
+        let safe_start = (start..trimmed.len())
+            .find(|&i| trimmed.is_char_boundary(i))
+            .unwrap_or(start);
+        &trimmed[safe_start..]
+    } else {
+        trimmed
+    };
+
+    let pool = state.db_manager.pool();
+
+    let interview_settings = SettingsRepository::get_interview_settings(pool)
+        .await
+        .map_err(|e| format!("Failed to load interview settings: {e}"))?;
+
+    let persona = resolve_persona(role_prompt.as_deref(), interview_settings.system_prompt.as_deref());
+    let system_prompt = format!("{persona}\n\n{EXTRACT_QUESTIONS_JSON_INSTRUCTIONS}");
+
+    let (resolved, model_name) = resolve_interview_llm_config(pool).await?;
+
+    let user_prompt = if pending_questions.is_empty() {
+        format!("NEW transcript excerpt:\n{truncated}")
+    } else {
+        let pending_list = pending_questions
+            .iter()
+            .map(|q| format!("- {q}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "PENDING questions already detected but not yet answered:\n{pending_list}\n\nNEW transcript excerpt:\n{truncated}"
+        )
+    };
+    let user_prompt = with_session_context(user_prompt, session_context.as_deref());
+
+    let app_data_dir = app.path().app_data_dir().ok();
+    let client = Client::new();
+
+    let raw = generate_summary(
+        &client,
+        &resolved.provider,
+        &model_name,
+        &resolved.api_key,
+        &system_prompt,
+        &user_prompt,
+        resolved.ollama_endpoint.as_deref(),
+        resolved.custom_openai_endpoint.as_deref(),
+        resolved.custom_openai_max_tokens,
+        resolved.custom_openai_temperature,
+        resolved.custom_openai_top_p,
+        app_data_dir.as_ref(),
+        None,
+    )
+    .await?;
+
+    let cleaned = clean_llm_markdown_output(&raw);
+    let parsed: ExtractQuestionsLlmResponse = serde_json::from_str(&cleaned)
+        .map_err(|e| format!("Model returned an unexpected response: {e}"))?;
+
+    Ok(parsed
+        .questions
+        .into_iter()
+        .filter(|q| !q.text.trim().is_empty())
+        .collect())
+}
+
+/// Answers an already-detected question directly - a thin wrapper around the same
+/// `answer_specific_question` helper `extract_and_answer_screenshot_question` uses, just
+/// skipping the vision-extraction step since the question text is already known (surfaced
+/// by `extract_interview_questions` instead of read from an image).
+#[tauri::command]
+pub async fn answer_detected_question<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    question: String,
+    transcript_context: String,
+    role_prompt: Option<String>,
+    session_context: Option<String>,
+) -> Result<InterviewAnswer, String> {
+    let pool = state.db_manager.pool();
+    let app_data_dir = app.path().app_data_dir().ok();
+    answer_specific_question(
+        pool,
+        app_data_dir.as_ref(),
+        question.trim(),
+        &transcript_context,
+        role_prompt.as_deref(),
+        session_context.as_deref(),
+    )
+    .await
 }

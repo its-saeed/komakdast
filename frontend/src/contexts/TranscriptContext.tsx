@@ -1,9 +1,10 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode, MutableRefObject } from 'react';
-import { Transcript, TranscriptUpdate } from '@/types';
+import { Transcript, TranscriptUpdate, DetectedQuestion } from '@/types';
 import { toast } from 'sonner';
 import { useRecordingState } from './RecordingStateContext';
+import { useInterviewSession } from './InterviewSessionContext';
 import { transcriptService } from '@/services/transcriptService';
 import { recordingService } from '@/services/recordingService';
 import { indexedDBService } from '@/services/indexedDBService';
@@ -23,6 +24,12 @@ interface TranscriptContextType {
   markMeetingAsSaved: () => Promise<void>;
   askInterviewQuestion: () => Promise<void>;
   answerFromScreenshot: (imageBase64: string) => Promise<void>;
+  getCondensedTranscriptForRecap: () => string | null;
+  isQuestionDetectionEnabled: boolean;
+  setIsQuestionDetectionEnabled: (value: boolean) => void;
+  detectedQuestions: DetectedQuestion[];
+  answerDetectedQuestion: (id: string) => Promise<void>;
+  dismissDetectedQuestion: (id: string) => void;
 }
 
 interface InterviewAnswerResult {
@@ -30,15 +37,30 @@ interface InterviewAnswerResult {
   answer: string;
 }
 
+// Once accumulated unsummarized raw transcript text crosses this size, the older portion
+// is folded into a rolling summary in the background so Ask/screenshot context (and,
+// later, the Interview Recap) doesn't rely on blindly truncating a long transcript.
+const ROLLING_SUMMARY_THRESHOLD_CHARS = 8_000;
+
+// Live question detection: how long to wait after the last new transcript segment before
+// extracting questions from the increment, the minimum increment size worth extracting from
+// (short utterances rarely contain a full question), and a cap on pending (unanswered)
+// detected questions kept at once.
+const QUESTION_EXTRACTION_DEBOUNCE_MS = 2500;
+const MIN_EXTRACT_CHARS = 40;
+const MAX_PENDING_QUESTIONS = 5;
+
 const TranscriptContext = createContext<TranscriptContextType | undefined>(undefined);
 
 export function TranscriptProvider({ children }: { children: ReactNode }) {
   const [transcripts, setTranscripts] = useState<Transcript[]>([]);
-  const [meetingTitle, setMeetingTitle] = useState('+ New Call');
+  const [meetingTitle, setMeetingTitle] = useState('+ New Interview');
   const [currentMeetingId, setCurrentMeetingId] = useState<string | null>(null);
 
   // Recording state context - provides backend-synced state
   const recordingState = useRecordingState();
+  // Session-scoped role/context picked in the New Interview setup flow
+  const { rolePrompt, sessionContext, clearSession } = useInterviewSession();
 
   // Refs for transcript management
   const transcriptsRef = useRef<Transcript[]>(transcripts);
@@ -46,10 +68,31 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
   const finalFlushRef = useRef<(() => void) | null>(null);
 
+  // Rolling summary state for long interviews: rollingSummaryRef holds the condensed
+  // summary of everything folded in so far, rollingSummaryCursorRef tracks the highest
+  // real-transcript sequence_id already folded into it (raw text after this cursor is
+  // still sent verbatim). Both are session-scoped, in-memory only - reset on clearTranscripts().
+  const rollingSummaryRef = useRef<string | null>(null);
+  const rollingSummaryCursorRef = useRef<number>(0);
+  const isSummarizingRef = useRef<boolean>(false);
+
+  // Live question detection state: separate cursor/guard/timer from rolling summary above,
+  // since extraction runs on its own debounce schedule rather than a size threshold.
+  const [isQuestionDetectionEnabled, setIsQuestionDetectionEnabled] = useState(false);
+  const [detectedQuestions, setDetectedQuestions] = useState<DetectedQuestion[]>([]);
+  const detectedQuestionsRef = useRef<DetectedQuestion[]>([]);
+  const lastExtractedSequenceIdRef = useRef<number>(0);
+  const isExtractingRef = useRef<boolean>(false);
+  const extractionDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // Keep ref updated with current transcripts
   useEffect(() => {
     transcriptsRef.current = transcripts;
   }, [transcripts]);
+
+  useEffect(() => {
+    detectedQuestionsRef.current = detectedQuestions;
+  }, [detectedQuestions]);
 
   // Smart auto-scroll: Track user scroll position
   useEffect(() => {
@@ -482,6 +525,181 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     toast.success("Transcript copied to clipboard");
   }, [transcripts]);
 
+  // Watches for accumulated unsummarized raw transcript text crossing the rolling-summary
+  // threshold and folds the older portion into rollingSummaryRef in the background.
+  useEffect(() => {
+    if (isSummarizingRef.current) return;
+
+    const realTranscripts = transcripts.filter(t => t.kind !== 'ai_answer');
+    const unsummarized = realTranscripts.filter(
+      t => (t.sequence_id ?? 0) > rollingSummaryCursorRef.current
+    );
+    const unsummarizedText = unsummarized.map(t => t.text).join('\n');
+
+    if (unsummarizedText.length < ROLLING_SUMMARY_THRESHOLD_CHARS || unsummarized.length === 0) {
+      return;
+    }
+
+    const highestSequenceId = unsummarized.reduce(
+      (max, t) => Math.max(max, t.sequence_id ?? 0),
+      rollingSummaryCursorRef.current
+    );
+
+    isSummarizingRef.current = true;
+    invoke<string>('summarize_transcript_chunk', {
+      text: unsummarizedText,
+      previousSummary: rollingSummaryRef.current,
+    })
+      .then(summary => {
+        rollingSummaryRef.current = summary;
+        rollingSummaryCursorRef.current = highestSequenceId;
+        console.log(`[RollingSummary] Folded transcript up to sequence_id ${highestSequenceId} into rolling summary`);
+      })
+      .catch(error => {
+        console.error('[RollingSummary] Failed to summarize transcript chunk:', error);
+      })
+      .finally(() => {
+        isSummarizingRef.current = false;
+      });
+  }, [transcripts]);
+
+  // Live question detection: debounced on new transcript segments while enabled and recording.
+  // Extracts only the NEW increment since lastExtractedSequenceIdRef, sends currently-pending
+  // detected questions along so the model can recognize when the new text clarifies/completes
+  // one of them (via `updates`) instead of reporting a duplicate.
+  useEffect(() => {
+    if (!isQuestionDetectionEnabled || !recordingState.isRecording) {
+      if (extractionDebounceTimerRef.current) {
+        clearTimeout(extractionDebounceTimerRef.current);
+        extractionDebounceTimerRef.current = null;
+      }
+      return;
+    }
+
+    if (extractionDebounceTimerRef.current) {
+      clearTimeout(extractionDebounceTimerRef.current);
+    }
+
+    extractionDebounceTimerRef.current = setTimeout(() => {
+      extractionDebounceTimerRef.current = null;
+      if (isExtractingRef.current) return;
+
+      const increment = transcriptsRef.current.filter(
+        t => t.kind !== 'ai_answer' && (t.sequence_id ?? 0) > lastExtractedSequenceIdRef.current
+      );
+      const incrementText = increment.map(t => t.text).join('\n');
+
+      if (incrementText.trim().length < MIN_EXTRACT_CHARS) return;
+
+      const highestSequenceId = increment.reduce(
+        (max, t) => Math.max(max, t.sequence_id ?? 0),
+        lastExtractedSequenceIdRef.current
+      );
+
+      const pendingTexts = detectedQuestionsRef.current
+        .filter(q => q.status === 'pending')
+        .map(q => q.text);
+
+      isExtractingRef.current = true;
+      invoke<{ text: string; updates: string | null }[]>('extract_interview_questions', {
+        transcriptText: incrementText,
+        pendingQuestions: pendingTexts,
+        rolePrompt,
+        sessionContext,
+      })
+        .then(items => {
+          lastExtractedSequenceIdRef.current = highestSequenceId;
+          if (items.length === 0) return;
+
+          setDetectedQuestions(prev => {
+            let next = [...prev];
+
+            for (const item of items) {
+              const trimmedText = item.text.trim();
+              if (!trimmedText) continue;
+
+              if (item.updates) {
+                const targetIndex = next.findIndex(
+                  q => q.status === 'pending' && q.text.trim() === item.updates!.trim()
+                );
+                if (targetIndex !== -1) {
+                  next[targetIndex] = { ...next[targetIndex], text: trimmedText };
+                  continue;
+                }
+              }
+
+              const isDuplicate = next.some(
+                q => q.status === 'pending' && q.text.trim() === trimmedText
+              );
+              if (isDuplicate) continue;
+
+              next = [
+                {
+                  id: `dq-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                  text: trimmedText,
+                  source: 'transcript',
+                  status: 'pending',
+                },
+                ...next,
+              ];
+            }
+
+            // Cap pending entries, FIFO-dropping the oldest pending ones first (oldest
+            // pending entries sit at the end of the array since new ones are prepended)
+            let excess = next.filter(q => q.status === 'pending').length - MAX_PENDING_QUESTIONS;
+            for (let i = next.length - 1; i >= 0 && excess > 0; i--) {
+              if (next[i].status === 'pending') {
+                next.splice(i, 1);
+                excess--;
+              }
+            }
+
+            return next;
+          });
+        })
+        .catch(error => {
+          console.warn('[QuestionDetection] Failed to extract questions:', error);
+        })
+        .finally(() => {
+          isExtractingRef.current = false;
+        });
+    }, QUESTION_EXTRACTION_DEBOUNCE_MS);
+
+    return () => {
+      if (extractionDebounceTimerRef.current) {
+        clearTimeout(extractionDebounceTimerRef.current);
+        extractionDebounceTimerRef.current = null;
+      }
+    };
+  }, [transcripts, isQuestionDetectionEnabled, recordingState.isRecording, rolePrompt, sessionContext]);
+
+  // Builds the effective transcript text for Ask/screenshot context: the rolling summary
+  // (if one has been generated) followed by the raw tail since its cursor, instead of the
+  // full raw transcript - keeps long interviews' context bounded without blind truncation.
+  const buildEffectiveTranscriptText = useCallback(() => {
+    const realTranscripts = transcriptsRef.current.filter(t => t.kind !== 'ai_answer');
+
+    if (!rollingSummaryRef.current) {
+      return realTranscripts.map(t => t.text).join('\n');
+    }
+
+    const tail = realTranscripts
+      .filter(t => (t.sequence_id ?? 0) > rollingSummaryCursorRef.current)
+      .map(t => t.text)
+      .join('\n');
+
+    return tail.trim().length > 0
+      ? `${rollingSummaryRef.current}\n\n${tail}`
+      : rollingSummaryRef.current;
+  }, []);
+
+  // Only meaningful once a rolling summary actually exists (i.e. the interview was long
+  // enough to trigger one) - used to hand the condensed transcript off to the Interview
+  // Recap generation at recording stop, instead of the full raw transcript.
+  const getCondensedTranscriptForRecap = useCallback((): string | null => {
+    return rollingSummaryRef.current ? buildEffectiveTranscriptText() : null;
+  }, [buildEffectiveTranscriptText]);
+
   // Appends an interview answer (from either the transcript-search Ask flow or
   // screenshot extraction) as an inline ai_answer Transcript entry, interleaved right
   // after the last real transcript segment.
@@ -514,12 +732,13 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
 
   // Interview mode: send the accumulated transcript to the LLM and append its answer inline
   const askInterviewQuestion = useCallback(async () => {
-    const realTranscripts = transcriptsRef.current.filter(t => t.kind !== 'ai_answer');
-    const transcriptText = realTranscripts.map(t => t.text).join('\n');
+    const transcriptText = buildEffectiveTranscriptText();
 
     try {
       const result = await invoke<InterviewAnswerResult>('ask_interview_question', {
         transcriptText,
+        rolePrompt,
+        sessionContext,
       });
       appendAiAnswerEntry(result);
     } catch (error) {
@@ -527,21 +746,52 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       console.error('Failed to ask interview question:', message);
       toast.error(message || 'Failed to get an answer.');
     }
-  }, [appendAiAnswerEntry]);
+  }, [appendAiAnswerEntry, buildEffectiveTranscriptText, rolePrompt, sessionContext]);
 
   // Interview mode: extract the question shown in a screenshot and answer it directly.
   // Errors are intentionally left to the caller (ScreenshotCaptureDialog shows them
   // inline, mid-flow, rather than as a toast).
   const answerFromScreenshot = useCallback(async (imageBase64: string) => {
-    const realTranscripts = transcriptsRef.current.filter(t => t.kind !== 'ai_answer');
-    const transcriptContext = realTranscripts.map(t => t.text).join('\n');
+    const transcriptContext = buildEffectiveTranscriptText();
 
     const result = await invoke<InterviewAnswerResult>('extract_and_answer_screenshot_question', {
       imageBase64,
       transcriptContext,
+      rolePrompt,
+      sessionContext,
     });
     appendAiAnswerEntry(result);
-  }, [appendAiAnswerEntry]);
+  }, [appendAiAnswerEntry, buildEffectiveTranscriptText, rolePrompt, sessionContext]);
+
+  // Live question detection: answer a specific detected question directly (not a re-run of
+  // the whole-transcript Ask search), then remove it from the pending list on success.
+  const answerDetectedQuestion = useCallback(async (id: string) => {
+    const target = detectedQuestionsRef.current.find(q => q.id === id);
+    if (!target) return;
+
+    setDetectedQuestions(prev => prev.map(q => (q.id === id ? { ...q, status: 'answering' } : q)));
+
+    try {
+      const result = await invoke<InterviewAnswerResult>('answer_detected_question', {
+        question: target.text,
+        transcriptContext: buildEffectiveTranscriptText(),
+        rolePrompt,
+        sessionContext,
+      });
+      appendAiAnswerEntry(result);
+      setDetectedQuestions(prev => prev.filter(q => q.id !== id));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('Failed to answer detected question:', message);
+      toast.error(message || 'Failed to get an answer.');
+      setDetectedQuestions(prev => prev.map(q => (q.id === id ? { ...q, status: 'pending' } : q)));
+    }
+  }, [appendAiAnswerEntry, buildEffectiveTranscriptText, rolePrompt, sessionContext]);
+
+  // Live question detection: reject a false positive / irrelevant detection locally, no backend call
+  const dismissDetectedQuestion = useCallback((id: string) => {
+    setDetectedQuestions(prev => prev.filter(q => q.id !== id));
+  }, []);
 
   // Force flush buffer (for final transcript processing)
   const flushBuffer = useCallback(() => {
@@ -554,8 +804,20 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
   // Clear transcripts (used when starting new recording)
   const clearTranscripts = useCallback(() => {
     setTranscripts([]);
+    rollingSummaryRef.current = null;
+    rollingSummaryCursorRef.current = 0;
+    clearSession();
+    // Live question detection: reset for the new session - safer default than carrying a
+    // prior toggle/pending list forward into a recording the user may not expect it on.
+    if (extractionDebounceTimerRef.current) {
+      clearTimeout(extractionDebounceTimerRef.current);
+      extractionDebounceTimerRef.current = null;
+    }
+    lastExtractedSequenceIdRef.current = 0;
+    setDetectedQuestions([]);
+    setIsQuestionDetectionEnabled(false);
     // Don't clear currentMeetingId here - it will be set by recording-started event
-  }, []);
+  }, [clearSession]);
 
   // Mark current meeting as saved in IndexedDB
   const markMeetingAsSaved = useCallback(async () => {
@@ -592,8 +854,14 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     clearTranscripts,
     currentMeetingId,
     markMeetingAsSaved,
+    getCondensedTranscriptForRecap,
     askInterviewQuestion,
     answerFromScreenshot,
+    isQuestionDetectionEnabled,
+    setIsQuestionDetectionEnabled,
+    detectedQuestions,
+    answerDetectedQuestion,
+    dismissDetectedQuestion,
   };
 
   return (
