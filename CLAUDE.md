@@ -4,10 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**Meetily** is a privacy-first AI meeting assistant that captures, transcribes, and summarizes meetings entirely on local infrastructure. The supported application is the Tauri desktop app with a Rust core.
+**Meetily** is a privacy-first, local-first AI interview copilot. It's a Tauri desktop app that listens to a live interview (candidate side, via microphone + system audio), transcribes it in real time entirely on-device, and helps the interviewee respond: on-demand answers to the interviewer's last question, live detection of distinct questions as they're asked with click-to-answer, and screenshot-based Q&A for questions shown on screen (e.g. in a shared coding editor or slide). All transcription and orchestration happens through a Rust/Tauri core; only the summary/answer-generation LLM calls leave the device, and only to whichever provider the user configures.
 
 1. **Frontend**: Tauri-based desktop application (Rust + Next.js + TypeScript)
-2. **Rust Backend**: Tauri commands, audio capture, transcription, storage, and summarization orchestration
+2. **Rust Backend**: Tauri commands, audio capture, transcription, storage, and LLM-answer orchestration
 3. **Legacy Backend Archive**: the old Python/FastAPI, Docker, and standalone whisper-server backend under `backend/` is archived and unsupported
 
 ### Key Technology Stack
@@ -15,7 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Audio Processing**: Rust (cpal, whisper-rs, professional audio mixing)
 - **Transcription**: Whisper.cpp / whisper-rs and Parakeet paths in the Tauri app
 - **App API Surface**: Tauri commands and events, not a separate FastAPI service
-- **LLM Integration**: Ollama (local), Claude, Groq, OpenRouter
+- **LLM Integration**: Ollama (local), Claude, Groq, OpenRouter, or a custom OpenAI-compatible endpoint
 
 ## Essential Development Commands
 
@@ -51,12 +51,12 @@ pnpm run lint               # next lint (no automated frontend test suite exists
 
 ### Rust Workspace (Cargo)
 
-The repo root `Cargo.toml` is a workspace with two members: `frontend/src-tauri` (the Tauri app, crate name `app_lib`) and `llama-helper` (a standalone llama.cpp-based sidecar binary used for local LLM inference). Run these from the repo root:
+The repo root `Cargo.toml` is a workspace with two members: `frontend/src-tauri` (the Tauri app, crate name `meetily`, lib target `app_lib`) and `llama-helper` (a standalone llama.cpp-based sidecar binary used for local LLM inference). Run these from the repo root:
 
 ```bash
-cargo check -p app_lib                       # Fast type-check of the Tauri backend
-cargo test -p app_lib                        # Run Rust unit tests (#[cfg(test)] modules scattered across audio/, whisper_engine/, etc.)
-cargo test -p app_lib <module>::<test_name>  # Run a single test
+cargo check -p meetily                       # Fast type-check of the Tauri backend
+cargo test -p meetily                        # Run Rust unit tests (#[cfg(test)] modules scattered across audio/, whisper_engine/, etc.)
+cargo test -p meetily <module>::<test_name>  # Run a single test
 cargo build --release --features metal       # e.g. build with a specific GPU backend, from frontend/src-tauri
 ```
 
@@ -86,7 +86,22 @@ The archived FastAPI service had unauthenticated, development-oriented CORS beha
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-The current app does not require a separate FastAPI tier. Meeting persistence, local transcription, and summary orchestration are handled through the Rust/Tauri core.
+The current app does not require a separate FastAPI tier. Meeting/interview persistence, local transcription, and LLM-answer orchestration are handled through the Rust/Tauri core.
+
+### The Interview Session Flow
+
+1. **New Interview dialog** (`frontend/src/components/NewInterviewDialog.tsx`) — before recording starts, the user picks a **Role** (a named persona preset, e.g. "Rust Backend Interview" — CRUD'd via `api_list/create/rename/update/delete_interview_role`, backed by `frontend/src-tauri/src/database/repositories/interview_role.rs`), optionally types free-text session context (e.g. a job description), and optionally picks a capture target (screen/window) to default screenshots to. This replaced an older direct/auto-start path — every recording start now goes through this dialog.
+2. **Recording** — system audio transcription is always on (there is no separate "interview mode" toggle anymore; it was removed in favor of always transcribing both mic and system audio). The main window is a split panel: transcript on the left (`frontend/src/app/_components/TranscriptPanel.tsx`), AI responses on the right (`frontend/src/components/AiResponsePanel.tsx`), plus a repo-context strip and a live capture-target preview pinned above the recording controls.
+3. **Getting help mid-interview**, three ways:
+   - **Ask** (`ask_interview_question`): re-searches the whole accumulated transcript for the interviewer's most recent question and answers it.
+   - **Live Question Detection** (opt-in toggle in `AiResponsePanel.tsx`'s header, off by default): on a ~2.5s debounce, `extract_interview_questions` scans new transcript increments for distinct interviewer questions and surfaces them as a clickable pending list (`frontend/src/components/DetectedQuestionsList.tsx`); a later transcript segment that clarifies/completes a still-pending one updates it in place instead of duplicating it. Clicking one calls `answer_detected_question`, which answers that specific question directly rather than re-searching the transcript.
+   - **Screenshot Q&A** (`ScreenshotCaptureDialog.tsx` → `extract_and_answer_screenshot_question`): captures the selected window/screen, extracts a question shown visually (e.g. in a shared code editor), and answers it. `frontend/src/hooks/useCaptureTargetPreview.ts` + `CaptureTargetPreview.tsx` keep a live thumbnail of the currently selected capture target visible so the user knows what would be captured.
+   All three funnel into the same rendering path (`appendAiAnswerEntry` in `TranscriptContext.tsx`), which interleaves the answer as an inline `kind: 'ai_answer'` entry in the transcript.
+4. **Repo-aware answers** (optional) — `frontend/src/hooks/useClipboardRepoDetection.ts` watches the clipboard for a repo URL, and `clone_and_index_repo` clones/indexes it locally (requires the external `cbm` CLI, gated by `check_cbm_installed`) so Ask/detected-question answers can be augmented with real repo context. `RepoStatusStrip.tsx` shows indexing status; `api_get_active_repo_status` / `api_clear_active_repo` manage it.
+5. **Long interviews** — once accumulated unsummarized transcript crosses a size threshold, `summarize_transcript_chunk` folds the older portion into a rolling summary in the background (`TranscriptContext.tsx`), so Ask/screenshot/detection context stays bounded without blind truncation.
+6. **Stop** — interview answers are persisted per-meeting (`interview_answers` table / `api_get_interview_answers`) and reloaded when revisiting a past meeting.
+
+Settings for all of the above (role management, Ask/vision model overrides, repo indexing toggle) live in the **Interview** tab (`frontend/src/components/InterviewSettings.tsx`, registered in `SettingTabs.tsx`).
 
 ### Audio Processing Pipeline (Critical Understanding)
 
@@ -102,13 +117,13 @@ Raw Audio (Mic + System)
               ↓                          ↓
     ┌─────────────────┐        ┌─────────────────────┐
     │ Recording Path  │        │ Transcription Path  │
-    │ (Pre-mixed)     │        │ (VAD-filtered)      │
+    │ (Pre-mixed)     │        │ (VAD-filtered)       │
     └─────────────────┘        └─────────────────────┘
               ↓                          ↓
     RecordingSaver.save()      WhisperEngine.transcribe()
 ```
 
-**Key Insight**: The pipeline performs **professional audio mixing** (RMS-based ducking, clipping prevention) for recording, while simultaneously applying **Voice Activity Detection (VAD)** to send only speech segments to Whisper for transcription.
+**Key Insight**: The pipeline performs **professional audio mixing** (RMS-based ducking, clipping prevention) for recording, while simultaneously applying **Voice Activity Detection (VAD)** to send only speech segments (from both mic and system audio — there is no longer a mode where only one side is transcribed) to Whisper/Parakeet for transcription.
 
 ### Audio Device Modularization
 
@@ -153,11 +168,13 @@ The app supports two interchangeable STT backends behind a common provider abstr
 
 `whisper_engine/` wraps `whisper-rs` (see below). `parakeet_engine/` (`parakeet_engine.rs`, `model.rs`) wraps an NVIDIA NeMo Parakeet ONNX model as a faster alternative with comparable accuracy; both are exposed to the frontend via their own `commands.rs`.
 
-### Multi-Provider Summary Generation
+### Interview Answer / Summary Generation (`summary/`)
 
-`summary/` orchestrates meeting-summary generation and is provider-agnostic: `llm_client.rs` and `service.rs` dispatch to whichever backend the user configured, backed by per-provider modules at the crate root — `anthropic/`, `openai/`, `groq/`, `ollama/`, `openrouter/` — plus a `CustomOpenAIConfig` (in `summary/mod.rs`) for arbitrary OpenAI-compatible endpoints. `processor.rs` handles transcript chunking/token counting, `templates/` + `template_commands.rs` handle structured summary formats. `llama-helper` (workspace member, root `Cargo.toml`) is a separate sidecar binary for local llama.cpp-based inference, independent of Ollama.
+`summary/` is provider-agnostic: `llm_client.rs` and `service.rs` dispatch to whichever backend the user configured, backed by per-provider modules at the crate root — `anthropic/`, `openai/`, `groq/`, `ollama/`, `openrouter/` — plus a `CustomOpenAIConfig` (in `summary/mod.rs`) for arbitrary OpenAI-compatible endpoints. `processor.rs` handles transcript chunking/token counting, `templates/` + `template_commands.rs` handle structured meeting-summary formats (still used for the legacy full-meeting-summary flow alongside the interview-answer flow).
 
-Other top-level `src-tauri/src` modules worth knowing about: `api/` (misc Tauri commands, see `api/api.rs`), `analytics/` (opt-in usage analytics via PostHog), `notifications/` (desktop notifications), `console_utils/` (in-app log console).
+`summary/interview_commands.rs` is the interview-specific command surface: `ask_interview_question`, `extract_interview_questions`, `answer_detected_question`, `extract_and_answer_screenshot_question`, `summarize_transcript_chunk` (the rolling-summary command), plus shared helpers (`resolve_persona`, `resolve_interview_llm_config`, `answer_specific_question`, `clean_llm_markdown_output`) reused across all of them. `llama-helper` (workspace member, root `Cargo.toml`) is a separate sidecar binary for local llama.cpp-based inference, independent of Ollama.
+
+Other top-level `src-tauri/src` modules worth knowing about: `api/` (misc Tauri commands, see `api/api.rs`), `screenshot/` (capture + permissions for the screenshot-Q&A flow), `repo_index/` (clipboard-detected repo cloning/indexing), `analytics/` (opt-in usage analytics via PostHog), `notifications/` (desktop notifications), `console_utils/` (in-app log console).
 
 ### Rust ↔ Frontend Communication (Tauri Architecture)
 
@@ -263,10 +280,10 @@ macro_rules! perf_debug {
 
 ### 4. Frontend State Management
 
-**Sidebar Context** (components/Sidebar/SidebarProvider.tsx):
-- Global state for meetings list, current meeting, recording status
-- Communicates with the Rust/Tauri core through Tauri commands and events
-- Keeps React state synchronized with native recording, meeting, transcript, and summary state
+- **`TranscriptContext.tsx`**: the largest and most central frontend context — owns transcript buffering/ordering, the rolling summary, Ask/screenshot/live-question-detection state and actions, and `appendAiAnswerEntry` (the single place an LLM answer gets rendered into the transcript).
+- **`InterviewSessionContext.tsx`**: session-scoped role prompt / free-text session context / default capture target, set once via the New Interview dialog and read by the Ask/detection/screenshot flows for the rest of that recording.
+- **Sidebar Context** (`components/Sidebar/SidebarProvider.tsx`): global state for meetings list, current meeting, recording status.
+- Both communicate with the Rust/Tauri core through Tauri commands and events, keeping React state synchronized with native recording, meeting, transcript, and answer state.
 
 **Pattern**: Tauri commands update Rust state → Emit events → Frontend listeners update React state → Context propagates to components
 
@@ -282,7 +299,7 @@ macro_rules! perf_debug {
 
 ### Adding a New Tauri Command
 
-1. Define command in `src/lib.rs`:
+1. Define command in `src/lib.rs` (or a module it re-exports, e.g. `summary/interview_commands.rs`):
    ```rust
    #[tauri::command]
    async fn my_command(arg: String) -> Result<String, String> { /* ... */ }
@@ -316,6 +333,10 @@ RUST_LOG=app_lib::audio=debug ./clean_run.sh
 # Monitor audio metrics in real-time
 # Check Developer Console in the app (Cmd+Shift+I on macOS)
 ```
+
+### Adding a New LLM-Answer Command (Ask / Detection / Screenshot style)
+
+Follow the existing pattern in `summary/interview_commands.rs` rather than inventing a new one: resolve config via `resolve_interview_llm_config`, build a system/user prompt (reusing `resolve_persona`/`with_session_context` for role and session context), call `generate_summary`, then `clean_llm_markdown_output` on the raw response. If the command returns structured data (not a bare string), define a small `Deserialize` response struct and parse with `serde_json::from_str` — see `ExtractQuestionsLlmResponse`/`ExtractedQuestionItem` for the shape used by question extraction. On the frontend, wire new state/actions into `TranscriptContext.tsx` next to the existing Ask/detection logic rather than a new context, unless the feature is genuinely session-setup-scoped like `InterviewSessionContext.tsx`.
 
 ### Tauri Backend Development
 
@@ -356,8 +377,9 @@ $env:RUST_LOG="debug"; ./clean_run_windows.bat
 ### macOS
 - **Audio Capture**: Uses ScreenCaptureKit for system audio (macOS 13+)
 - **GPU**: Metal + CoreML automatically enabled
-- **Permissions**: Requires microphone + screen recording permissions
+- **Permissions**: Requires microphone + screen recording + audio-capture ("Audio Recording" in System Settings) permissions — these are separate TCC categories; granting one does not grant the others
 - **System Audio**: Requires virtual audio device (BlackHole) for system capture
+- **Ad-hoc signing gotcha**: local dev builds are ad-hoc signed (`signingIdentity: "-"`), so every rebuild produces a new binary signature. macOS TCC treats each rebuild as an unrecognized app, so permissions granted to a previous build don't carry over — if system audio silently stops working after a rebuild, re-grant the audio-capture permission for the freshly-built binary and fully restart the app before assuming there's a code regression.
 
 ### Windows
 - **Audio Capture**: Uses WASAPI (Windows Audio Session API)
@@ -389,6 +411,7 @@ $env:RUST_LOG="debug"; ./clean_run_windows.bat
 - React state updates batched via Sidebar context
 - Transcript rendering virtualized for large meetings
 - Audio level monitoring throttled to 60fps
+- Live Question Detection is debounced (~2.5s) and guarded against overlapping in-flight calls — it's an opt-in, recurring-cost feature (one LLM call per pause in speech while armed), not a per-keystroke or per-chunk trigger
 
 ## Important Constraints and Gotchas
 
@@ -407,7 +430,11 @@ $env:RUST_LOG="debug"; ./clean_run_windows.bat
 
 6. **File Paths**: Use Tauri's path APIs (`downloadDir`, etc.) for cross-platform compatibility. Never hardcode paths.
 
-7. **Audio Permissions**: Request permissions early. macOS requires both microphone AND screen recording for system audio.
+7. **Audio Permissions**: Request permissions early. macOS requires microphone, screen recording, AND the separate audio-capture permission for system audio.
+
+8. **No speaker diarization**: transcripts aren't attributed to a speaker. Features that reason about "the interviewer's question" (Ask, live detection) infer it from phrasing alone — there's no data-level way to distinguish interviewer speech from the candidate's own speech.
+
+9. **Repo indexing requires an external tool**: `clone_and_index_repo` depends on the `cbm` CLI being installed separately; `check_cbm_installed` gates the feature in the UI rather than failing silently.
 
 ## Repository-Specific Conventions
 
@@ -431,14 +458,24 @@ $env:RUST_LOG="debug"; ./clean_run_windows.bat
 - [frontend/src-tauri/src/audio/pipeline.rs](frontend/src-tauri/src/audio/pipeline.rs) - Audio mixing and VAD
 - [frontend/src-tauri/src/audio/recording_saver.rs](frontend/src-tauri/src/audio/recording_saver.rs) - Audio file writing
 
+**Interview / LLM-Answer System**:
+- [frontend/src-tauri/src/summary/interview_commands.rs](frontend/src-tauri/src/summary/interview_commands.rs) - Ask, live question detection, screenshot Q&A, rolling summary commands
+- [frontend/src-tauri/src/database/repositories/interview_role.rs](frontend/src-tauri/src/database/repositories/interview_role.rs) - Named role/persona presets
+- [frontend/src-tauri/src/screenshot/capture.rs](frontend/src-tauri/src/screenshot/capture.rs) - Capture-target listing and screenshot capture
+- [frontend/src-tauri/src/repo_index/](frontend/src-tauri/src/repo_index/) - Clipboard-detected repo cloning/indexing (requires external `cbm` CLI)
+- [frontend/src/contexts/TranscriptContext.tsx](frontend/src/contexts/TranscriptContext.tsx) - Transcript buffering, rolling summary, Ask/detection/screenshot state and actions
+- [frontend/src/contexts/InterviewSessionContext.tsx](frontend/src/contexts/InterviewSessionContext.tsx) - Session-scoped role/context/default capture target
+- [frontend/src/components/NewInterviewDialog.tsx](frontend/src/components/NewInterviewDialog.tsx) - Pre-recording setup flow (role, session context, capture target)
+- [frontend/src/components/AiResponsePanel.tsx](frontend/src/components/AiResponsePanel.tsx) / [DetectedQuestionsList.tsx](frontend/src/components/DetectedQuestionsList.tsx) - Answer feed + live-detected pending questions
+- [frontend/src/components/CaptureTargetPreview.tsx](frontend/src/components/CaptureTargetPreview.tsx) - Live thumbnail of the selected screenshot capture target
+
 **UI Components**:
-- [frontend/src/app/page.tsx](frontend/src/app/page.tsx) - Main recording interface
+- [frontend/src/app/page.tsx](frontend/src/app/page.tsx) - Main recording interface (split transcript/answers panel)
 - [frontend/src/components/Sidebar/SidebarProvider.tsx](frontend/src/components/Sidebar/SidebarProvider.tsx) - Global state management
 
 **Whisper Integration**:
 - [frontend/src-tauri/src/whisper_engine/whisper_engine.rs](frontend/src-tauri/src/whisper_engine/whisper_engine.rs) - Whisper model management and transcription
 
-**Alternative STT & Summary**:
+**Alternative STT**:
 - [frontend/src-tauri/src/parakeet_engine/parakeet_engine.rs](frontend/src-tauri/src/parakeet_engine/parakeet_engine.rs) - Parakeet (NeMo/ONNX) STT engine
 - [frontend/src-tauri/src/audio/transcription/provider.rs](frontend/src-tauri/src/audio/transcription/provider.rs) - Shared trait for Whisper/Parakeet
-- [frontend/src-tauri/src/summary/service.rs](frontend/src-tauri/src/summary/service.rs) - Summary generation orchestration across LLM providers
