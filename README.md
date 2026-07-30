@@ -2,7 +2,7 @@
     <h1>
         <img src="docs/Meetily-6.png" style="border-radius: 10px;" />
         <br>
-        Privacy-First AI Meeting Assistant
+        Privacy-First AI Interview Copilot
     </h1>
     <a href="https://trendshift.io/repositories/21958" target="_blank"><img src="https://trendshift.io/api/badge/repositories/21958" alt="Zackriya-Solutions%2Fmeetily | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
     <br>
@@ -18,7 +18,7 @@
     <br>
     <h3>
     <br>
-    Open Source • Privacy-First • Enterprise-Ready
+    Open Source • Privacy-First • Runs Entirely On Your Machine
     </h3>
     <p align="center">
     Get latest <a href="https://www.zackriya.com/meetily-subscribe/"><b>Product updates</b></a> <br><br>
@@ -30,7 +30,7 @@
 </p>
     <p align="center">
 
-A privacy-first AI meeting assistant that captures, transcribes, and summarizes meetings entirely on your infrastructure. Built by expert AI engineers passionate about data sovereignty and open source solutions. Perfect for enterprises that need advanced meeting intelligence without compromising on privacy, compliance, or control.
+Meetily is a privacy-first AI copilot for live interviews. It listens to a conversation (your microphone plus the other side's system audio), transcribes it in real time entirely on-device, and helps you respond: get a direct answer to the interviewer's last question, watch distinct questions get detected live so you can click straight to an answer, or point it at a screenshot of a coding editor or slide to answer what's shown. Nothing but the LLM-answer request ever leaves your machine, and only to whichever provider you choose to configure.
 
 </p>
 
@@ -44,10 +44,6 @@ A privacy-first AI meeting assistant that captures, transcribes, and summarizes 
 
 ---
 
-> **Meetily PRO Upgrade Offer** - Meetily PRO is available for users who need enhanced accuracy, advanced exports, custom summary workflows, and team-ready features. Use coupon code **LAUNCH20** for **20% off** until the next Meetily Community Edition release. Speaker diarization is also planned for PRO in mid-June. [Explore Meetily PRO →](https://meetily.ai/pro/)
-
----
-
 <details>
 <summary>Table of Contents</summary>
 
@@ -58,7 +54,6 @@ A privacy-first AI meeting assistant that captures, transcribes, and summarizes 
 - [Key Features in Action](#key-features-in-action)
 - [System Architecture](#system-architecture)
 - [For Developers](#for-developers)
-- [Meetily PRO](#meetily-pro)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -66,40 +61,44 @@ A privacy-first AI meeting assistant that captures, transcribes, and summarizes 
 
 ## Introduction
 
-Meetily is a privacy-first AI meeting assistant that runs entirely on your local machine. It captures your meetings, transcribes them in real-time, and generates summaries, all without sending any data to the cloud. This makes it the perfect solution for professionals and enterprises who need to maintain complete control over their sensitive information.
+Meetily runs entirely on your local machine as a desktop app. Start an interview session, and it transcribes both sides of the conversation in real time using local speech-to-text models — no audio or transcript ever has to touch a cloud server. When you need help responding, it can search the transcript for the interviewer's last question, proactively surface questions as they're asked so you can answer them with one click, or read a question straight off your screen via screenshot. All of this happens with full control over which (if any) external LLM provider generates the actual answers.
 
 ## Why Meetily?
 
-While there are many meeting transcription tools available, this solution stands out by offering:
-
-- **Privacy First:** All processing happens locally on your device.
-- **Cost-Effective:** Uses open-source AI models instead of expensive APIs.
-- **Flexible:** Works offline and supports multiple meeting platforms.
-- **Customizable:** Self-host and modify for your specific needs.
+- **Privacy First:** Audio capture and transcription happen entirely on-device; only the specific text needed for an answer is sent to an LLM, and only to the provider you configure (including fully local options via Ollama).
+- **Built for real interviews:** Designed around how technical interviews actually go — a live back-and-forth where you need a fast, precise answer to *the question just asked*, not a generic recap after the fact.
+- **Cost-Effective:** Uses open-source local transcription models instead of a per-minute cloud transcription API.
+- **Flexible:** Works offline for capture and transcription; bring your own LLM provider (or none) for answers.
+- **Customizable:** Self-host, configure named role/persona presets per interview type, and modify the app for your own workflow.
 
 <details>
 <summary>The Privacy Problem</summary>
 
-Meeting AI tools create significant privacy and compliance risks across all sectors:
+Cloud-based meeting and interview tools create real privacy and compliance risk:
 
 - **$4.4M average cost per data breach** (IBM 2024)
 - **€5.88 billion in GDPR fines** issued by 2025
 - **400+ unlawful recording cases** filed in California this year
 
-Whether you're a defense consultant, enterprise executive, legal professional, or healthcare provider, your sensitive discussions shouldn't live on servers you don't control. Cloud meeting tools promise convenience but deliver privacy nightmares with unclear data storage practices and potential unauthorized access.
+Sensitive interview conversations — compensation discussions, proprietary take-home problems, confidential company context — shouldn't have to live on a server you don't control.
 
-**Meetily solves this:** Complete data sovereignty on your infrastructure, zero vendor lock-in, and full control over your sensitive conversations.
+**Meetily solves this:** local capture and transcription, full control over whether (and to whom) any text is sent for an answer, and zero vendor lock-in.
 
 </details>
 
 ## Features
 
-- **Local First:** All processing is done on your machine. No data ever leaves your computer.
-- **Real-time Transcription:** Get a live transcript of your meeting as it happens.
-- **AI-Powered Summaries:** Generate summaries of your meetings using powerful language models.
-- **Multi-Platform:** Works on macOS, Windows, and Linux.
-- **Open Source:** Meetily is open source and free to use.
-- **Flexible AI Provider Support:** Choose from Ollama (local), Claude, Groq, OpenRouter, or use your own OpenAI-compatible endpoint.
+- **Local-first capture & transcription:** Both microphone and system audio (the interviewer's side) are transcribed live using local Whisper or Parakeet models — no cloud transcription dependency.
+- **Named roles / persona presets:** Define reusable interview personas (e.g. "Rust Backend Interview") with a role description, selected once per session via the New Interview setup flow, that shapes how questions get answered.
+- **Ask:** On demand, re-scans the whole transcript so far and answers the interviewer's most recent question.
+- **Live Question Detection (opt-in):** Continuously detects distinct questions as they're spoken and lists them as you go — click one to get a precise, direct answer to *that* question, instead of relying on whatever was said most recently. Off by default since it makes a recurring background LLM call while armed.
+- **Screenshot Q&A:** Capture a window or screen (e.g. a shared code editor or slide) and get the question shown in it extracted and answered directly.
+- **Repo-aware answers (optional):** Detects a repository URL copied to your clipboard, clones and indexes it locally, and can use that code context to sharpen Ask/detection answers for take-home or live-coding interviews.
+- **Rolling transcript summarization:** Long interviews get folded into a background rolling summary so answer context stays bounded instead of relying on blind truncation.
+- **Post-interview summary:** Generate a structured summary of the interview afterward, same as a traditional meeting-notes tool.
+- **Flexible AI Provider Support:** Choose Ollama (local), Claude, Groq, OpenRouter, or your own OpenAI-compatible endpoint for answer/summary generation — independently configurable per feature.
+- **GPU Acceleration:** Metal/CoreML on macOS, CUDA/Vulkan on Windows and Linux, automatic at build time.
+- **Multi-Platform, Open Source:** macOS, Windows, and Linux; free and open source.
 
 ## Installation
 
@@ -135,25 +134,19 @@ pnpm install
 
 ### 🎯 Local Transcription
 
-Transcribe meetings entirely on your device using **Whisper** or **Parakeet** models. No cloud required.
+Transcribe both sides of an interview entirely on your device using **Whisper** or **Parakeet** models. No cloud transcription required.
 
 <p align="center">
     <img src="docs/home.png" width="650" style="border-radius: 10px;" alt="Meetily Demo" />
 </p>
 
-### 📥 Import & Enhance `Beta`
+### 💬 Ask, Live Question Detection & Screenshot Q&A
 
-Import existing audio files to generate transcripts, or enhance to re-transcribe any recorded meeting with a different model or language, all processed locally.
+Get a direct answer to the interviewer's last question on demand (**Ask**), let the app surface distinct questions as they're asked so you can click straight to an answer (**Live Question Detection**, opt-in), or point a screenshot at a question shown on screen (**Screenshot Q&A**) — each answer is generated by whichever LLM provider you've configured and appears inline alongside the transcript.
 
-> Contributed by [Jeremi Joslin](https://github.com/jeremi), improved by [Vishnu P S](https://github.com/p-s-vishnu) and [Mohammed Safvan](https://github.com/mohammedsafvan)
+### 🤖 Post-Interview Summary
 
-<p align="center">
-    <img src="docs/meetily-export.gif" width="650" style="border-radius: 10px;" alt="Import and Enhance" />
-</p>
-
-### 🤖 AI-Powered Summaries
-
-Generate meeting summaries with your choice of AI provider. **Ollama** (local) is recommended, with support for Claude, Groq, OpenRouter, and OpenAI.
+Generate a structured summary once the interview wraps up, with your choice of AI provider. **Ollama** (local) is recommended, with support for Claude, Groq, OpenRouter, and OpenAI.
 
 <p align="center">
     <img src="docs/summary.png" width="650" style="border-radius: 10px;" alt="Summary generation" />
@@ -165,7 +158,7 @@ Generate meeting summaries with your choice of AI provider. **Ollama** (local) i
 
 ### 🔒 Privacy-First Design
 
-All data stays on your machine. Transcription models, recordings, and transcripts are stored locally.
+All data stays on your machine. Transcription models, recordings, transcripts, and any locally-indexed repo context are stored locally.
 
 <p align="center">
     <img src="docs/settings.png" width="650" style="border-radius: 10px;" alt="Local Transcription and storage" />
@@ -173,7 +166,7 @@ All data stays on your machine. Transcription models, recordings, and transcript
 
 ### 🌐 Custom OpenAI Endpoint Support
 
-Use your own OpenAI-compatible endpoint for AI summaries. Perfect for organizations with custom AI infrastructure or preferred providers.
+Use your own OpenAI-compatible endpoint for answers and summaries — independently configurable for Ask, Live Question Detection, screenshot Q&A, and post-interview summary. Perfect for organizations with custom AI infrastructure or preferred providers.
 
 <p align="center">
     <img src="docs/custom.png" width="650" style="border-radius: 10px;" alt="Custom OpenAI Endpoint Configuration" />
@@ -204,49 +197,7 @@ For more details, see the [Architecture documentation](docs/architecture.md).
 
 ## For Developers
 
-If you want to contribute to Meetily or build it from source, you'll need to have Rust and Node.js installed. For detailed build instructions, please see the [Building from Source guide](docs/BUILDING.md).
-
-## Meetily Pro
-
-<p align="center">
-    <img src="docs/pv2.1.png" width="650" style="border-radius: 10px;" alt="Upcoming version" />
-</p>
-
-**Meetily PRO** is a professional-grade solution with enhanced accuracy and advanced features for serious users and teams. Built on a different codebase with superior transcription models and enterprise-ready capabilities.
-
-### Community Thank-You Offer
-
-Meetily Community Edition will remain free and open source. PRO exists for users and teams who want a more advanced meeting workflow, including higher transcription accuracy, custom summary templates, advanced exports, auto-meeting detection, and self-hosted deployment options.
-
-For the community that helped Meetily grow, we are making the upgrade easier: use coupon code **LAUNCH20** for **20% off Meetily PRO** until the next Meetily Community Edition release.
-
-Speaker diarization is planned for mid-June, bringing automatic speaker separation to PRO meetings.
-
-### Key Advantages Over Community Edition:
-
-- **Enhanced Accuracy**: Superior transcription models for professional-grade accuracy
-- **Custom Summary Templates**: Tailor summaries to your specific workflow and needs
-- **Advanced Export Options**: PDF, DOCX, and Markdown exports with formatting
-- **Auto-detect and Join Meetings**: Automatic meeting detection and joining
-- **Speaker Identification**: Distinguish between speakers automatically *(Coming Soon)*
-- **Chat with Meetings**: AI-powered meeting insights and queries *(Coming Soon)*
-- **Calendar Integration**: Seamless integration with your calendar *(Coming Soon)*
-- **Self-Hosted Deployment**: Deploy on your own infrastructure for teams
-- **GDPR Compliance Built-In**: Privacy by design architecture with complete audit trails
-- **Priority Support**: Dedicated support for PRO users
-
-### Who is PRO for?
-
-- **Professionals** who need the highest accuracy for critical meetings
-- **Teams and organizations** (2-100 users) requiring self-hosted deployment
-- **Power users** who need advanced export formats and custom workflows
-- **Compliance-focused organizations** requiring GDPR readiness
-
-> **Note:** Meetily Community Edition remains **free & open source forever** with local transcription, AI summaries, and core features. PRO is a separate professional solution for users who need enhanced accuracy and advanced capabilities.
-
-For organizations needing 100+ users or managed compliance solutions, explore [Meetily Enterprise](https://meetily.ai/enterprise/).
-
-**Learn more about pricing and features:** [https://meetily.ai/pro/](https://meetily.ai/pro/)
+If you want to contribute to Meetily or build it from source, you'll need to have Rust and Node.js installed. For detailed build instructions, please see the [Building from Source guide](docs/BUILDING.md). If you're working on the codebase with an AI coding agent, [CLAUDE.md](CLAUDE.md) documents the current architecture and conventions in depth.
 
 ## Contributing
 
