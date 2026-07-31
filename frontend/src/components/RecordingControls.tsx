@@ -388,8 +388,8 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
 
   return (
     <TooltipProvider>
-      <div className="flex flex-col space-y-2">
-        <div className="flex items-center space-x-2 bg-white rounded-full shadow-lg px-4 py-2">
+      <div className="flex flex-col space-y-1">
+        <div className="flex items-center space-x-1.5 rounded-full bg-white px-2 py-1 shadow-lg">
           {isProcessing && !isParentProcessing ? (
             <div className="flex items-center space-x-2">
               <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-gray-900"></div>
@@ -444,13 +444,13 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                             setIsNewInterviewDialogOpen(true);
                           }}
                           disabled={isStarting || isProcessing || isRecordingDisabled || isValidatingModel}
-                          className={`w-12 h-12 flex items-center justify-center ${isStarting || isProcessing || isValidatingModel ? 'bg-gray-400' : 'bg-red-500 hover:bg-red-600'
+                          className={`w-10 h-10 flex items-center justify-center ${isStarting || isProcessing || isValidatingModel ? 'bg-gray-400' : 'bg-red-500 hover:bg-red-600'
                             } rounded-full text-white transition-colors relative`}
                         >
                           {isValidatingModel ? (
                             <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></div>
                           ) : (
-                            <Mic size={20} />
+                            <Mic size={17} />
                           )}
                         </button>
                       </TooltipTrigger>
@@ -474,12 +474,12 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                               }
                             }}
                             disabled={isPausing || isResuming || isStopping}
-                            className={`w-10 h-10 flex items-center justify-center ${isPausing || isResuming || isStopping
+                            className={`w-8 h-8 flex items-center justify-center ${isPausing || isResuming || isStopping
                               ? 'bg-gray-200 border-2 border-gray-300 text-gray-400'
                               : 'bg-white border-2 border-gray-300 text-gray-600 hover:border-gray-400 hover:bg-gray-50'
                               } rounded-full transition-colors relative`}
                           >
-                            {isPaused ? <Play size={16} /> : <Pause size={16} />}
+                            {isPaused ? <Play size={14} /> : <Pause size={14} />}
                             {(isPausing || isResuming) && (
                               <div className="absolute -top-8 text-gray-600 font-medium text-xs">
                                 {isPausing ? 'Pausing...' : 'Resuming...'}
@@ -500,7 +500,7 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                               handleAskInterviewQuestion();
                             }}
                             disabled={isAsking}
-                            className={`w-10 h-10 flex items-center justify-center ${isAsking
+                            className={`w-8 h-8 flex items-center justify-center ${isAsking
                               ? 'bg-gray-200 border-2 border-gray-300 text-gray-400'
                               : 'bg-white border-2 border-gray-300 text-gray-600 hover:border-gray-400 hover:bg-gray-50'
                               } rounded-full transition-colors relative`}
@@ -508,7 +508,7 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                             {isAsking ? (
                               <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-gray-600"></div>
                             ) : (
-                              <MessageCircleQuestion size={16} />
+                              <MessageCircleQuestion size={14} />
                             )}
                           </button>
                         </TooltipTrigger>
@@ -525,9 +525,9 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                               setScreenshotDialogTargetId(defaultCaptureTargetId);
                               setIsScreenshotDialogOpen(true);
                             }}
-                            className="w-10 h-10 flex items-center justify-center bg-white border-2 border-gray-300 text-gray-600 hover:border-gray-400 hover:bg-gray-50 rounded-full transition-colors relative"
+                            className="relative flex h-8 w-8 items-center justify-center rounded-full border-2 border-gray-300 bg-white text-gray-600 transition-colors hover:border-gray-400 hover:bg-gray-50"
                           >
-                            <Camera size={16} />
+                            <Camera size={14} />
                           </button>
                         </TooltipTrigger>
                         <TooltipContent>
@@ -548,7 +548,7 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                                 setScreenshotDialogTargetId(null);
                                 setIsScreenshotDialogOpen(true);
                               }}
-                              className="w-6 h-10 flex items-center justify-center text-gray-400 hover:text-gray-600 transition-colors -ml-2"
+                              className="-ml-2 flex h-8 w-5 items-center justify-center text-gray-400 transition-colors hover:text-gray-600"
                             >
                               <ChevronDown size={12} />
                             </button>
@@ -567,10 +567,10 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                               handleStopRecording();
                             }}
                             disabled={isStopping || isPausing || isResuming}
-                            className={`w-10 h-10 flex items-center justify-center ${isStopping || isPausing || isResuming ? 'bg-gray-400' : 'bg-red-500 hover:bg-red-600'
+                            className={`w-8 h-8 flex items-center justify-center ${isStopping || isPausing || isResuming ? 'bg-gray-400' : 'bg-red-500 hover:bg-red-600'
                               } rounded-full text-white transition-colors relative`}
                           >
-                            <Square size={16} />
+                            <Square size={14} />
                             {isStopping && (
                               <div className="absolute -top-8 text-gray-600 font-medium text-xs">
                                 Stopping...
@@ -585,7 +585,7 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                     </>
                   )}
 
-                  <div className="flex items-center space-x-1 mx-4">
+                  <div className="mx-2 flex items-center space-x-1">
                     {barHeights.map((height, index) => (
                       <div
                         key={index}

@@ -75,6 +75,35 @@
                             ]
                         }
                     ]
+                },
+                {
+                    "identifier": "ai-overlay-control",
+                    "description": "Allow the main window to create and protect the macOS AI answer overlay",
+                    "windows": [
+                        "main"
+                    ],
+                    "platforms": [
+                        "macOS"
+                    ],
+                    "permissions": [
+                        "core:webview:allow-create-webview-window",
+                        "core:window:allow-set-content-protected"
+                    ]
+                },
+                {
+                    "identifier": "ai-overlay",
+                    "description": "Restricted permissions for the macOS AI answer overlay",
+                    "windows": [
+                        "ai-overlay"
+                    ],
+                    "platforms": [
+                        "macOS"
+                    ],
+                    "permissions": [
+                        "core:event:default",
+                        "core:window:default",
+                        "core:window:allow-set-content-protected"
+                    ]
                 }
             ]
         }

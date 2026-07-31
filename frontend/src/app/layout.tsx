@@ -1,6 +1,7 @@
 'use client'
 
 import './globals.css'
+import 'highlight.js/styles/github-dark.css'
 import { Source_Sans_3 } from 'next/font/google'
 import Sidebar from '@/components/Sidebar'
 import { SidebarProvider } from '@/components/Sidebar/SidebarProvider'
@@ -26,6 +27,7 @@ import { RecordingPostProcessingProvider } from '@/contexts/RecordingPostProcess
 import { ImportAudioDialog, ImportDropOverlay } from '@/components/ImportAudio'
 import { ImportDialogProvider } from '@/contexts/ImportDialogContext'
 import { isAudioExtension, getAudioFormatsDisplayList } from '@/constants/audioFormats'
+import { usePathname } from 'next/navigation'
 
 
 const sourceSans3 = Source_Sans_3({
@@ -64,10 +66,12 @@ function ConditionalImportDialog({
 
 // export { metadata } from './metadata'
 
-export default function RootLayout({
+function AppShell({
   children,
+  isNewInterview,
 }: {
-  children: React.ReactNode
+  children: React.ReactNode;
+  isNewInterview: boolean;
 }) {
   const [showOnboarding, setShowOnboarding] = useState(false)
   const [onboardingCompleted, setOnboardingCompleted] = useState(false)
@@ -254,7 +258,7 @@ export default function RootLayout({
                                 <OnboardingFlow onComplete={handleOnboardingComplete} />
                               ) : (
                                 <div className="flex">
-                                  <Sidebar />
+                                  {!isNewInterview && <Sidebar />}
                                   <MainContent>{children}</MainContent>
                                 </div>
                               )}
@@ -283,4 +287,20 @@ export default function RootLayout({
       </body>
     </html>
   )
+}
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+
+  if (pathname === '/overlay') {
+    return (
+      <html lang="en">
+        <body className={`${sourceSans3.variable} bg-transparent font-sans antialiased`}>
+          {children}
+        </body>
+      </html>
+    );
+  }
+
+  return <AppShell isNewInterview={pathname === '/'}>{children}</AppShell>;
 }

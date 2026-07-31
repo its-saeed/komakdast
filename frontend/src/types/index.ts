@@ -8,6 +8,7 @@ export interface Transcript {
   id: string;
   text: string;
   timestamp: string; // Wall-clock time (e.g., "14:30:05")
+  source?: string;
   sequence_id?: number;
   chunk_start_time?: number; // Legacy field
   is_partial?: boolean;
@@ -125,13 +126,16 @@ export interface TranscriptSegmentData {
   question_context?: string; // Only set when kind === 'ai_answer'
 }
 
-// Live question detection: a question surfaced from the transcript (or a screenshot, reserved
-// for future unification) that hasn't been answered/dismissed yet. No 'answered' status - once
-// answered, the item is removed from the pending list since its answer already renders in the
-// normal Q&A list via appendAiAnswerEntry.
+// Live question detection: session-scoped question state used by the interview monitor.
+// Answered questions stay in this list so newer questions can stack above them.
 export interface DetectedQuestion {
   id: string;
   text: string;
   source: 'transcript' | 'screenshot';
-  status: 'pending' | 'answering';
+  status: 'pending' | 'answering' | 'answered';
+  createdAt: number;
+  updatedAt: number;
+  attentionUntil: number;
+  answer?: string;
+  answerTranscriptId?: string;
 }

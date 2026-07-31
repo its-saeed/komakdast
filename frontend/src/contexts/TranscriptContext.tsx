@@ -9,6 +9,12 @@ import { transcriptService } from '@/services/transcriptService';
 import { recordingService } from '@/services/recordingService';
 import { indexedDBService } from '@/services/indexedDBService';
 import { invoke } from '@tauri-apps/api/core';
+import {
+  areQuestionsSimilar,
+  assessQuestionCandidate,
+  getStrongQuestionCandidates,
+  shouldHoldQuestionCandidate,
+} from '@/lib/question-detection';
 
 interface TranscriptContextType {
   transcripts: Transcript[];
@@ -45,9 +51,11 @@ const ROLLING_SUMMARY_THRESHOLD_CHARS = 8_000;
 // Live question detection: how often to check for new questions while enabled and recording,
 // the minimum increment size worth extracting from (short utterances rarely contain a full
 // question), and a cap on pending (unanswered) detected questions kept at once.
-const QUESTION_EXTRACTION_INTERVAL_MS = 2500;
-const MIN_EXTRACT_CHARS = 40;
-const MAX_PENDING_QUESTIONS = 5;
+const QUESTION_EXTRACTION_INTERVAL_MS = 1500;
+const MIN_EXTRACT_CHARS = 12;
+const MAX_QUESTION_HISTORY = 12;
+const QUESTION_ATTENTION_WINDOW_MS = 10_000;
+const RECENT_DUPLICATE_WINDOW_MS = 90_000;
 
 const TranscriptContext = createContext<TranscriptContextType | undefined>(undefined);
 
@@ -77,7 +85,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
 
   // Live question detection state: separate cursor/guard/interval from rolling summary above,
   // since extraction runs on its own fixed cadence rather than a size threshold.
-  const [isQuestionDetectionEnabled, setIsQuestionDetectionEnabled] = useState(false);
+  const [isQuestionDetectionEnabled, setIsQuestionDetectionEnabled] = useState(true);
   const [detectedQuestions, setDetectedQuestions] = useState<DetectedQuestion[]>([]);
   const detectedQuestionsRef = useRef<DetectedQuestion[]>([]);
   const lastExtractedSequenceIdRef = useRef<number>(0);
@@ -365,6 +373,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
             audio_start_time: update.audio_start_time,
             audio_end_time: update.audio_end_time,
             duration: update.duration,
+            source: update.source,
           };
 
           // Add to buffer
@@ -474,6 +483,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       audio_start_time: update.audio_start_time,
       audio_end_time: update.audio_end_time,
       duration: update.duration,
+      source: update.source,
     };
 
     setTranscripts(prev => {
@@ -562,7 +572,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       });
   }, [transcripts]);
 
-  // Live question detection: runs on a fixed ~2.5s tick while enabled and recording, rather
+  // Live question detection: runs on a fixed tick while enabled and recording, rather
   // than a debounce that resets on every new transcript segment. A debounce keyed off
   // `transcripts` never fires in a real back-and-forth interview, since in-progress partial
   // segments from either side keep re-arming it - there's rarely a true multi-second silence
@@ -574,11 +584,65 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    const applyDetectedItems = (items: { text: string; updates: string | null }[]) => {
+      if (items.length === 0) return;
+
+      setDetectedQuestions(prev => {
+        let next = [...prev];
+        const now = Date.now();
+
+        for (const item of items) {
+          const trimmedText = item.text.trim();
+          if (!trimmedText) continue;
+
+          const targetIndex = next.findIndex(q =>
+            q.status !== 'answered' && (
+              (item.updates && areQuestionsSimilar(q.text, item.updates)) ||
+              areQuestionsSimilar(q.text, trimmedText)
+            )
+          );
+
+          if (targetIndex !== -1) {
+            next[targetIndex] = {
+              ...next[targetIndex],
+              text: trimmedText,
+              updatedAt: now,
+              attentionUntil: now + QUESTION_ATTENTION_WINDOW_MS,
+            };
+            continue;
+          }
+
+          const isRecentDuplicate = next.some(q =>
+            now - q.updatedAt <= RECENT_DUPLICATE_WINDOW_MS &&
+            areQuestionsSimilar(q.text, trimmedText)
+          );
+          if (isRecentDuplicate) continue;
+
+          next = [
+            {
+              id: `dq-${now}-${Math.random().toString(36).slice(2, 8)}`,
+              text: trimmedText,
+              source: 'transcript',
+              status: 'pending',
+              createdAt: now,
+              updatedAt: now,
+              attentionUntil: now + QUESTION_ATTENTION_WINDOW_MS,
+            },
+            ...next,
+          ];
+        }
+
+        return next.slice(0, MAX_QUESTION_HISTORY);
+      });
+    };
+
     const runExtraction = () => {
       if (isExtractingRef.current) return;
 
       const increment = transcriptsRef.current.filter(
-        t => t.kind !== 'ai_answer' && (t.sequence_id ?? 0) > lastExtractedSequenceIdRef.current
+        t => t.kind !== 'ai_answer' &&
+          t.is_partial !== true &&
+          (t.sequence_id ?? 0) > lastExtractedSequenceIdRef.current
       );
       const incrementText = increment.map(t => t.text).join('\n');
 
@@ -593,6 +657,19 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         .filter(q => q.status === 'pending')
         .map(q => q.text);
 
+      // Score individual utterances before the whole batch. A common live batch is
+      // "Okay.\nHow would you scale this?"; scoring only its first word would hide the
+      // valid second sentence behind an acknowledgement.
+      const fallbackItems = getStrongQuestionCandidates(incrementText)
+        .map(text => ({ text, updates: null }));
+      const assessment = assessQuestionCandidate(incrementText);
+      if (fallbackItems.length === 0 && assessment.decision === 'ignore') {
+        if (!shouldHoldQuestionCandidate(assessment) || incrementText.length > 280) {
+          lastExtractedSequenceIdRef.current = highestSequenceId;
+        }
+        return;
+      }
+
       isExtractingRef.current = true;
       invoke<{ text: string; updates: string | null }[]>('extract_interview_questions', {
         transcriptText: incrementText,
@@ -602,56 +679,12 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       })
         .then(items => {
           lastExtractedSequenceIdRef.current = highestSequenceId;
-          if (items.length === 0) return;
-
-          setDetectedQuestions(prev => {
-            let next = [...prev];
-
-            for (const item of items) {
-              const trimmedText = item.text.trim();
-              if (!trimmedText) continue;
-
-              if (item.updates) {
-                const targetIndex = next.findIndex(
-                  q => q.status === 'pending' && q.text.trim() === item.updates!.trim()
-                );
-                if (targetIndex !== -1) {
-                  next[targetIndex] = { ...next[targetIndex], text: trimmedText };
-                  continue;
-                }
-              }
-
-              const isDuplicate = next.some(
-                q => q.status === 'pending' && q.text.trim() === trimmedText
-              );
-              if (isDuplicate) continue;
-
-              next = [
-                {
-                  id: `dq-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                  text: trimmedText,
-                  source: 'transcript',
-                  status: 'pending',
-                },
-                ...next,
-              ];
-            }
-
-            // Cap pending entries, FIFO-dropping the oldest pending ones first (oldest
-            // pending entries sit at the end of the array since new ones are prepended)
-            let excess = next.filter(q => q.status === 'pending').length - MAX_PENDING_QUESTIONS;
-            for (let i = next.length - 1; i >= 0 && excess > 0; i--) {
-              if (next[i].status === 'pending') {
-                next.splice(i, 1);
-                excess--;
-              }
-            }
-
-            return next;
-          });
+          applyDetectedItems(items.length > 0 ? items : fallbackItems);
         })
         .catch(error => {
           console.warn('[QuestionDetection] Failed to extract questions:', error);
+          lastExtractedSequenceIdRef.current = highestSequenceId;
+          applyDetectedItems(fallbackItems);
         })
         .finally(() => {
           isExtractingRef.current = false;
@@ -723,6 +756,8 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         return (a.sequence_id || 0) - (b.sequence_id || 0);
       });
     });
+
+    return aiEntry.id;
   }, []);
 
   // Interview mode: send the accumulated transcript to the LLM and append its answer inline
@@ -758,8 +793,8 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     appendAiAnswerEntry(result);
   }, [appendAiAnswerEntry, buildEffectiveTranscriptText, rolePrompt, sessionContext]);
 
-  // Live question detection: answer a specific detected question directly (not a re-run of
-  // the whole-transcript Ask search), then remove it from the pending list on success.
+  // Live question detection: answer a specific detected question directly and retain it in
+  // the newest-first history so its answer remains attached to the question card.
   const answerDetectedQuestion = useCallback(async (id: string) => {
     const target = detectedQuestionsRef.current.find(q => q.id === id);
     if (!target) return;
@@ -773,8 +808,14 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         rolePrompt,
         sessionContext,
       });
-      appendAiAnswerEntry(result);
-      setDetectedQuestions(prev => prev.filter(q => q.id !== id));
+      const answerTranscriptId = appendAiAnswerEntry(result);
+      setDetectedQuestions(prev => prev.map(q => q.id === id ? {
+        ...q,
+        status: 'answered',
+        answer: result.answer,
+        answerTranscriptId,
+        updatedAt: Date.now(),
+      } : q));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error('Failed to answer detected question:', message);
@@ -810,7 +851,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     }
     lastExtractedSequenceIdRef.current = 0;
     setDetectedQuestions([]);
-    setIsQuestionDetectionEnabled(false);
+    setIsQuestionDetectionEnabled(true);
     // Don't clear currentMeetingId here - it will be set by recording-started event
   }, [clearSession]);
 

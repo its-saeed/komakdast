@@ -55,41 +55,41 @@ export function TranscriptPanel({
   );
 
   return (
-    <div ref={transcriptContainerRef} className="w-full bg-white flex flex-col overflow-y-auto">
+    <div ref={transcriptContainerRef} className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-white">
       {/* Title area - Sticky header */}
-      <div className="sticky top-0 z-10 bg-white p-4 border-gray-200">
-        <div className="flex flex-col space-y-3">
-          <div className="flex  flex-col space-y-2">
-            <div className="flex justify-center  items-center space-x-2">
-              <ButtonGroup>
-                {transcripts?.length > 0 && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={copyTranscript}
-                    title="Copy Transcript"
-                  >
-                    <Copy />
-                    <span className='hidden md:inline'>
-                      Copy
-                    </span>
-                  </Button>
-                )}
-                {transcriptModelConfig.provider === "localWhisper" &&
+      <div className="z-10 border-b border-slate-200 bg-white px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-950">Transcription</h2>
+            <p className="mt-0.5 text-xs text-slate-500">Live interviewer context</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <ButtonGroup>
+              {transcripts?.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={copyTranscript}
+                  title="Copy Transcript"
+                  className="min-h-11"
+                >
+                  <Copy />
+                  <span className="hidden md:inline">Copy</span>
+                </Button>
+              )}
+              {transcriptModelConfig.provider === "localWhisper" && (
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() => showModal('languageSettings')}
                     title="Language"
+                    className="min-h-11"
                   >
                     <GlobeIcon />
-                    <span className='hidden md:inline'>
-                      Language
-                    </span>
+                    <span className="hidden md:inline">Language</span>
                   </Button>
-                }
-              </ButtonGroup>
-            </div>
+              )}
+            </ButtonGroup>
           </div>
         </div>
       </div>
@@ -106,21 +106,17 @@ export function TranscriptPanel({
         </div>
       )}
 
-      {/* Transcript content - bottom padding accounts for the fixed repo strip / capture
-          preview / recording controls stack, which grew taller with the enlarged preview */}
-      <div className="pb-56">
-        <div className="flex justify-center">
-          <div className="w-2/3 max-w-[750px]">
-            <VirtualizedTranscriptView
-              segments={segments}
-              isRecording={isRecording}
-              isPaused={isPaused}
-              isProcessing={isProcessingStop}
-              isStopping={isStopping}
-              enableStreaming={isRecording}
-              showConfidence={true}
-            />
-          </div>
+      <div className="min-h-0 flex-1">
+        <div className="mx-auto h-full w-full max-w-5xl">
+          <VirtualizedTranscriptView
+            segments={segments}
+            isRecording={isRecording}
+            isPaused={isPaused}
+            isProcessing={isProcessingStop}
+            isStopping={isStopping}
+            enableStreaming={isRecording}
+            showConfidence={true}
+          />
         </div>
       </div>
     </div>

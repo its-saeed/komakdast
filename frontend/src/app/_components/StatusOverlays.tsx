@@ -5,6 +5,7 @@ interface StatusOverlaysProps {
 
   // Layout
   sidebarCollapsed: boolean;  // For responsive margin calculation
+  sidebarHidden?: boolean;
 }
 
 // Internal reusable component for individual status overlays
@@ -12,17 +13,18 @@ interface StatusOverlayProps {
   show: boolean;
   message: string;
   sidebarCollapsed: boolean;
+  sidebarHidden?: boolean;
 }
 
-function StatusOverlay({ show, message, sidebarCollapsed }: StatusOverlayProps) {
+function StatusOverlay({ show, message, sidebarCollapsed, sidebarHidden = false }: StatusOverlayProps) {
   if (!show) return null;
 
   return (
     <div className="fixed bottom-4 left-0 right-0 z-10">
       <div
-        className="flex justify-center pl-8 transition-[margin] duration-300"
+        className={`flex justify-center transition-[margin,padding] duration-300 ${sidebarHidden ? 'pl-0' : 'pl-8'}`}
         style={{
-          marginLeft: sidebarCollapsed ? '4rem' : '16rem'
+          marginLeft: sidebarHidden ? 0 : sidebarCollapsed ? '4rem' : '16rem'
         }}
       >
         <div className="w-2/3 max-w-[750px] flex justify-center">
@@ -40,7 +42,8 @@ function StatusOverlay({ show, message, sidebarCollapsed }: StatusOverlayProps) 
 export function StatusOverlays({
   isProcessing,
   isSaving,
-  sidebarCollapsed
+  sidebarCollapsed,
+  sidebarHidden = false
 }: StatusOverlaysProps) {
   return (
     <>
@@ -49,6 +52,7 @@ export function StatusOverlays({
         show={isProcessing}
         message="Finalizing transcription..."
         sidebarCollapsed={sidebarCollapsed}
+        sidebarHidden={sidebarHidden}
       />
 
       {/* Saving status overlay - shown while saving transcript to database */}
@@ -56,6 +60,7 @@ export function StatusOverlays({
         show={isSaving}
         message="Saving transcript..."
         sidebarCollapsed={sidebarCollapsed}
+        sidebarHidden={sidebarHidden}
       />
     </>
   );

@@ -1,0 +1,20 @@
+# Example scenario for scripts/mock_interview.py
+# python mock_interview.py mock_interviews/rust-backend.yaml
+
+rate: 180
+pause_between: 4.0
+
+lines:
+  - text: "Hi, thanks for joining. Can you tell me about your experience with async Rust?"
+
+  - text: "How does the borrow checker prevent data races at compile time?"
+    pause_after: 5.0
+
+  - text: >
+      One more - how would you design a rate limiter for a high-throughput
+      API, and what trade-offs would you consider between a token bucket
+      and a sliding window approach?
+    pause_after: 6.0
+
+  - text: "Great. Do you have any questions for me before we wrap up?"
+    pause_after: 4.0

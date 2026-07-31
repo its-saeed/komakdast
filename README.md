@@ -38,6 +38,8 @@ pnpm install
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch/PR workflow, [docs/architecture.md](docs/architecture.md) for how it's put together, and [CLAUDE.md](CLAUDE.md) for a deeper architecture/conventions reference if you're working on the codebase with an AI coding agent.
 
+To test Ask/Live Question Detection without a real interviewer, `scripts/mock_interview.py` plays a scripted scenario (`python scripts/mock_interview.py scripts/mock_interviews/rust-backend.yaml`) through your speakers on a timer or step-by-step - see [scripts/mock_interviews/README.md](scripts/mock_interviews/README.md).
+
 ## License
 
 MIT.

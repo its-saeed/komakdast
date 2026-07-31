@@ -11,10 +11,7 @@ import { useConfig } from '@/contexts/ConfigContext';
 import { StatusOverlays } from '@/app/_components/StatusOverlays';
 import Analytics from '@/lib/analytics';
 import { SettingsModals } from './_components/SettingsModal';
-import { TranscriptPanel } from './_components/TranscriptPanel';
 import { AiResponsePanel } from '@/components/AiResponsePanel';
-import { RepoStatusStrip } from '@/components/RepoStatusStrip';
-import { CaptureTargetPreview } from '@/components/CaptureTargetPreview';
 import { useModalState } from '@/hooks/useModalState';
 import { useRecordingStateSync } from '@/hooks/useRecordingStateSync';
 import { useRecordingStart } from '@/hooks/useRecordingStart';
@@ -32,12 +29,12 @@ export default function Home() {
   const [showRecoveryDialog, setShowRecoveryDialog] = useState(false);
 
   // Use contexts for state management
-  const { meetingTitle } = useTranscripts();
+  const { meetingTitle, transcripts } = useTranscripts();
   const { transcriptModelConfig, selectedDevices } = useConfig();
   const recordingState = useRecordingState();
 
   // Extract status from global state
-  const { status, isStopping, isProcessing, isSaving } = recordingState;
+  const { status, isProcessing } = recordingState;
 
   // Hooks
   const { hasMicrophone } = usePermissionCheck();
@@ -191,6 +188,10 @@ export default function Home() {
 
   // Computed values using global status
   const isProcessingStop = status === RecordingStatus.PROCESSING_TRANSCRIPTS || isProcessing;
+  const latestTranscript = transcripts
+    .slice()
+    .reverse()
+    .find(transcript => transcript.kind !== 'ai_answer' && transcript.text.trim().length > 0);
 
   return (
     <motion.div
@@ -215,49 +216,39 @@ export default function Home() {
         onDelete={deleteRecoverableMeeting}
         onLoadPreview={loadMeetingTranscripts}
       />
-      <div className="flex flex-1 overflow-hidden">
-        <div className="flex-1 min-w-0 border-r border-gray-200">
-          <TranscriptPanel
-            isProcessingStop={isProcessingStop}
-            isStopping={isStopping}
-            showModal={showModal}
-          />
-        </div>
-
-        <div className="flex-1 min-w-0">
-          <AiResponsePanel />
-        </div>
-
-        {/* Repo status strip + live capture-target preview - only while permissions are granted or already recording */}
-        {(hasMicrophone || isRecording) &&
-          status !== RecordingStatus.PROCESSING_TRANSCRIPTS &&
-          status !== RecordingStatus.SAVING && (
-            <div
-              className="fixed bottom-32 left-0 right-0 z-10 flex items-start gap-3 pr-4 transition-[margin] duration-300"
-              style={{
-                marginLeft: sidebarCollapsed ? '4rem' : '16rem'
-              }}
-            >
-              <div className="flex-1 min-w-0">
-                <RepoStatusStrip />
-              </div>
-              <CaptureTargetPreview />
-            </div>
-          )}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden bg-white">
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden pb-24">
+          <section
+            id="interview-monitor-panel"
+            className="min-h-0 flex-1 overflow-hidden bg-white"
+            aria-label="AI interview response"
+          >
+            <AiResponsePanel />
+          </section>
+        </main>
 
         {/* Recording controls - only show when permissions are granted or already recording and not showing status messages */}
         {(hasMicrophone || isRecording) &&
           status !== RecordingStatus.PROCESSING_TRANSCRIPTS &&
           status !== RecordingStatus.SAVING && (
-            <div className="fixed bottom-12 left-0 right-0 z-10">
-              <div
-                className="flex justify-center pl-8 transition-[margin] duration-300"
-                style={{
-                  marginLeft: sidebarCollapsed ? '4rem' : '16rem'
-                }}
-              >
-                <div className="w-2/3 max-w-[750px] flex justify-center">
-                  <div className="bg-white rounded-full shadow-lg flex items-center">
+            <div className="fixed bottom-3 left-0 right-0 z-10 px-3">
+              <div className="flex flex-col items-center gap-2">
+                <div
+                  className="flex w-full max-w-3xl items-center gap-2 rounded-lg bg-slate-900/95 px-3 py-1.5 text-white shadow-lg"
+                  role="status"
+                  aria-label="Latest live transcription"
+                >
+                  <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.08em] text-blue-300">
+                    Transcript
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-xs text-slate-100">
+                    {recordingState.isRecording
+                      ? latestTranscript?.text ?? 'Listening for speech…'
+                      : 'Live transcription will appear here.'}
+                  </span>
+                </div>
+                <div className="flex justify-center">
+                  <div className="flex items-center rounded-full bg-white shadow-lg">
                     <RecordingControls
                       isRecording={recordingState.isRecording}
                       onRecordingStop={(callApi = true) => handleRecordingStop(callApi)}
@@ -284,6 +275,7 @@ export default function Home() {
           isProcessing={status === RecordingStatus.PROCESSING_TRANSCRIPTS && !recordingState.isRecording}
           isSaving={status === RecordingStatus.SAVING}
           sidebarCollapsed={sidebarCollapsed}
+          sidebarHidden
         />
       </div>
     </motion.div>
