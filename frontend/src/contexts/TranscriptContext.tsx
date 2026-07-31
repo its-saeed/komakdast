@@ -42,11 +42,10 @@ interface InterviewAnswerResult {
 // later, the Interview Recap) doesn't rely on blindly truncating a long transcript.
 const ROLLING_SUMMARY_THRESHOLD_CHARS = 8_000;
 
-// Live question detection: how long to wait after the last new transcript segment before
-// extracting questions from the increment, the minimum increment size worth extracting from
-// (short utterances rarely contain a full question), and a cap on pending (unanswered)
-// detected questions kept at once.
-const QUESTION_EXTRACTION_DEBOUNCE_MS = 2500;
+// Live question detection: how often to check for new questions while enabled and recording,
+// the minimum increment size worth extracting from (short utterances rarely contain a full
+// question), and a cap on pending (unanswered) detected questions kept at once.
+const QUESTION_EXTRACTION_INTERVAL_MS = 2500;
 const MIN_EXTRACT_CHARS = 40;
 const MAX_PENDING_QUESTIONS = 5;
 
@@ -76,14 +75,14 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
   const rollingSummaryCursorRef = useRef<number>(0);
   const isSummarizingRef = useRef<boolean>(false);
 
-  // Live question detection state: separate cursor/guard/timer from rolling summary above,
-  // since extraction runs on its own debounce schedule rather than a size threshold.
+  // Live question detection state: separate cursor/guard/interval from rolling summary above,
+  // since extraction runs on its own fixed cadence rather than a size threshold.
   const [isQuestionDetectionEnabled, setIsQuestionDetectionEnabled] = useState(false);
   const [detectedQuestions, setDetectedQuestions] = useState<DetectedQuestion[]>([]);
   const detectedQuestionsRef = useRef<DetectedQuestion[]>([]);
   const lastExtractedSequenceIdRef = useRef<number>(0);
   const isExtractingRef = useRef<boolean>(false);
-  const extractionDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const extractionIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Keep ref updated with current transcripts
   useEffect(() => {
@@ -563,25 +562,19 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       });
   }, [transcripts]);
 
-  // Live question detection: debounced on new transcript segments while enabled and recording.
-  // Extracts only the NEW increment since lastExtractedSequenceIdRef, sends currently-pending
-  // detected questions along so the model can recognize when the new text clarifies/completes
-  // one of them (via `updates`) instead of reporting a duplicate.
+  // Live question detection: runs on a fixed ~2.5s tick while enabled and recording, rather
+  // than a debounce that resets on every new transcript segment. A debounce keyed off
+  // `transcripts` never fires in a real back-and-forth interview, since in-progress partial
+  // segments from either side keep re-arming it - there's rarely a true multi-second silence
+  // gap across both channels at once. A periodic tick instead just checks, every cycle,
+  // whether enough NEW text has accumulated since the last extraction and fires if so -
+  // matching "roughly every few seconds of speech" rather than "only after a real pause".
   useEffect(() => {
     if (!isQuestionDetectionEnabled || !recordingState.isRecording) {
-      if (extractionDebounceTimerRef.current) {
-        clearTimeout(extractionDebounceTimerRef.current);
-        extractionDebounceTimerRef.current = null;
-      }
       return;
     }
 
-    if (extractionDebounceTimerRef.current) {
-      clearTimeout(extractionDebounceTimerRef.current);
-    }
-
-    extractionDebounceTimerRef.current = setTimeout(() => {
-      extractionDebounceTimerRef.current = null;
+    const runExtraction = () => {
       if (isExtractingRef.current) return;
 
       const increment = transcriptsRef.current.filter(
@@ -663,15 +656,17 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         .finally(() => {
           isExtractingRef.current = false;
         });
-    }, QUESTION_EXTRACTION_DEBOUNCE_MS);
+    };
+
+    extractionIntervalRef.current = setInterval(runExtraction, QUESTION_EXTRACTION_INTERVAL_MS);
 
     return () => {
-      if (extractionDebounceTimerRef.current) {
-        clearTimeout(extractionDebounceTimerRef.current);
-        extractionDebounceTimerRef.current = null;
+      if (extractionIntervalRef.current) {
+        clearInterval(extractionIntervalRef.current);
+        extractionIntervalRef.current = null;
       }
     };
-  }, [transcripts, isQuestionDetectionEnabled, recordingState.isRecording, rolePrompt, sessionContext]);
+  }, [isQuestionDetectionEnabled, recordingState.isRecording, rolePrompt, sessionContext]);
 
   // Builds the effective transcript text for Ask/screenshot context: the rolling summary
   // (if one has been generated) followed by the raw tail since its cursor, instead of the
@@ -809,9 +804,9 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     clearSession();
     // Live question detection: reset for the new session - safer default than carrying a
     // prior toggle/pending list forward into a recording the user may not expect it on.
-    if (extractionDebounceTimerRef.current) {
-      clearTimeout(extractionDebounceTimerRef.current);
-      extractionDebounceTimerRef.current = null;
+    if (extractionIntervalRef.current) {
+      clearInterval(extractionIntervalRef.current);
+      extractionIntervalRef.current = null;
     }
     lastExtractedSequenceIdRef.current = 0;
     setDetectedQuestions([]);

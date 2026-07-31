@@ -46,7 +46,7 @@ const ROLLING_SUMMARY_SYSTEM_PROMPT: &str = "You are compressing a running inter
 /// field lets the model connect a newly-completed question back to an already-detected
 /// PENDING one (by its exact original text) instead of reporting a fresh duplicate when a
 /// question happens to straddle two extraction cycles.
-const EXTRACT_QUESTIONS_JSON_INSTRUCTIONS: &str = r#"You are monitoring a live interview transcript incrementally, a small NEW excerpt at a time. You may also be given a list of PENDING questions already detected earlier in this session but not yet answered. Identify distinct, complete questions asked by the interviewer in the NEW excerpt only. For each one: if it clarifies, extends, or corrects one of the PENDING questions, set "updates" to that pending question's exact original text; if it is new and unrelated to any pending question, set "updates" to null. Do not re-report a pending question the NEW excerpt doesn't affect - simply omit it. Ignore filler, rhetorical asides, and incomplete trailing fragments. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"questions": [{"text": "<question text>", "updates": "<exact pending text or null>"}]}. If no new or updated question is present, respond exactly with: {"questions": []}"#;
+const EXTRACT_QUESTIONS_JSON_INSTRUCTIONS: &str = r#"You are monitoring a live interview transcript incrementally, a small NEW excerpt at a time. Using the interview persona/context given above, identify EVERY distinct, complete question in the NEW excerpt that is relevant to this interview - technical questions, behavioral questions, requests to explain/design/code something, and follow-ups on the candidate's background all count, even if casually phrased. A single excerpt can contain more than one question asked back-to-back: report ALL of them, not just the most recent or most prominent one - never stop after the first match. Only exclude small talk and pure logistics (e.g. "can you hear me?", "let's take a break") and incomplete trailing fragments that are still mid-sentence; do not use "filler" as an excuse to drop a real question. You may also be given a list of PENDING questions already detected earlier in this session but not yet answered. For each question found: if it clarifies, extends, or corrects one of the PENDING questions, set "updates" to that pending question's exact original text; if it is new and unrelated to any pending question, set "updates" to null. Do not re-report a pending question the NEW excerpt doesn't affect - simply omit it. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"questions": [{"text": "<question text>", "updates": "<exact pending text or null>"}]}. If no new or updated question is present, respond exactly with: {"questions": []}"#;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct InterviewAnswer {
@@ -72,6 +72,94 @@ pub struct ExtractedQuestionItem {
 #[derive(Debug, Deserialize)]
 struct ExtractQuestionsLlmResponse {
     questions: Vec<ExtractedQuestionItem>,
+}
+
+/// Parses the extraction response, with a best-effort repair pass if strict parsing fails.
+/// Small local models occasionally emit their end-of-generation token before finishing a
+/// longer multi-question response, leaving the JSON missing its closing braces/brackets
+/// (observed directly with the qwen3.5:4b built-in model on a 3-question excerpt). Rather
+/// than losing the whole (correctly-formed-up-to-that-point) response, count any unterminated
+/// `{`/`[` outside of string content and append the matching closers before retrying once.
+fn parse_questions_response(cleaned: &str) -> Result<ExtractQuestionsLlmResponse, serde_json::Error> {
+    match serde_json::from_str::<ExtractQuestionsLlmResponse>(cleaned) {
+        Ok(parsed) => Ok(parsed),
+        Err(original_err) => {
+            let mut closers = Vec::new();
+            let mut in_string = false;
+            let mut escaped = false;
+            for ch in cleaned.chars() {
+                if in_string {
+                    if escaped {
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        in_string = false;
+                    }
+                    continue;
+                }
+                match ch {
+                    '"' => in_string = true,
+                    '{' => closers.push('}'),
+                    '[' => closers.push(']'),
+                    '}' | ']' => {
+                        closers.pop();
+                    }
+                    _ => {}
+                }
+            }
+
+            if closers.is_empty() && !in_string {
+                return Err(original_err);
+            }
+
+            let mut repaired = cleaned.trim_end().to_string();
+            if in_string {
+                repaired.push('"');
+            }
+            while let Some(closer) = closers.pop() {
+                repaired.push(closer);
+            }
+
+            serde_json::from_str::<ExtractQuestionsLlmResponse>(&repaired).map_err(|_| original_err)
+        }
+    }
+}
+
+#[cfg(test)]
+mod parse_questions_response_tests {
+    use super::*;
+
+    #[test]
+    fn parses_well_formed_response() {
+        let raw = r#"{"questions": [{"text": "What is ownership?", "updates": null}]}"#;
+        let parsed = parse_questions_response(raw).expect("should parse");
+        assert_eq!(parsed.questions.len(), 1);
+    }
+
+    #[test]
+    fn repairs_response_truncated_before_final_closing_brace() {
+        // Missing the outer object's closing `}`, as observed from a small local model that
+        // emitted its end-of-generation token one token early on a longer response.
+        let raw = r#"{"questions": [{"text": "What is ownership?", "updates": null}, {"text": "What about async?", "updates": null}]"#;
+        let parsed = parse_questions_response(raw).expect("should repair and parse");
+        assert_eq!(parsed.questions.len(), 2);
+        assert_eq!(parsed.questions[1].text, "What about async?");
+    }
+
+    #[test]
+    fn repairs_response_truncated_mid_string() {
+        let raw = r#"{"questions": [{"text": "What is ownership"#;
+        let parsed = parse_questions_response(raw).expect("should repair and parse");
+        assert_eq!(parsed.questions.len(), 1);
+        assert_eq!(parsed.questions[0].text, "What is ownership");
+    }
+
+    #[test]
+    fn genuinely_invalid_response_still_errors() {
+        let raw = "not json at all";
+        assert!(parse_questions_response(raw).is_err());
+    }
 }
 
 /// Resolves the persona/domain instruction to use, in priority order: the current
@@ -411,7 +499,7 @@ pub async fn extract_interview_questions<R: Runtime>(
     .await?;
 
     let cleaned = clean_llm_markdown_output(&raw);
-    let parsed: ExtractQuestionsLlmResponse = serde_json::from_str(&cleaned)
+    let parsed = parse_questions_response(&cleaned)
         .map_err(|e| format!("Model returned an unexpected response: {e}"))?;
 
     Ok(parsed
