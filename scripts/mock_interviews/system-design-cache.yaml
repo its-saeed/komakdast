@@ -1,0 +1,34 @@
+# Example scenario for scripts/mock_interview.py
+# python mock_interview.py mock_interviews/system-design-cache.yaml
+#
+# Purpose: a natural, one-breath multi-part question - the way an interviewer actually
+# rattles off several related follow-ups without waiting for an answer to each - preceded
+# by a paragraph of context-setting, followed by a clearly unrelated question after a real
+# pause. Good for testing that "Extract Questions" combines the related parts into ONE item
+# while keeping the unrelated question separate. Even a single spoken utterance like this
+# still gets split into several timestamped transcript segments by VAD/transcription, so it
+# still exercises the grouping logic without needing artificial dead air between questions.
+
+rate: 180
+pause_between: 4.0
+
+lines:
+  - text: >
+      Let's move on to system design. Imagine you're designing a caching layer
+      for a high-traffic e-commerce product page - it gets hundreds of
+      thousands of views a day, but the underlying product data only changes
+      a few times an hour.
+    pause_after: 2.0
+
+  - text: >
+      So walk me through it - how would you decide what to cache and for how
+      long, what eviction policy would you use and why, how would you keep
+      the cache consistent when the product data does change, and how would
+      you handle a cache stampede if a hot key expires under heavy load?
+    pause_after: 10.0
+
+  - text: "Switching gears - tell me about a time you disagreed with a teammate about a technical decision, and how you resolved it."
+    pause_after: 6.0
+
+  - text: "Great, that's all from me. Do you have any questions for me?"
+    pause_after: 4.0

@@ -23,7 +23,12 @@ Usage:
     python mock_interview.py mock_interviews/rust-backend.yaml --dry-run
     python mock_interview.py mock_interviews/rust-backend.yaml --start-at 3
     python mock_interview.py mock_interviews/rust-backend.yaml --interactive
+    python mock_interview.py mock_interviews/rust-backend.yaml --json
     python mock_interview.py --list-voices
+
+--json prints the resolved lines (text/voice/rate/pause_after) as a JSON array
+and exits without speaking - lets other tools (e.g. integration tests) treat
+a scenario file as the source of truth instead of duplicating its content.
 
 Interactive mode (--interactive / -i): after each line, instead of sleeping
 for its pause_after, waits for you to press a key so you control pacing by
@@ -53,10 +58,11 @@ Dependencies:
 """
 
 import argparse
+import json
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -171,6 +177,10 @@ def list_voices() -> None:
     subprocess.run(["say", "-v", "?"], check=True)
 
 
+def print_json(lines: list[ScenarioLine]) -> None:
+    print(json.dumps([asdict(line) for line in lines], indent=2))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Speak a scripted mock-interview scenario through the default output device.",
@@ -187,6 +197,7 @@ def main() -> int:
         help="Manually step next/back/repeat/jump between lines instead of auto-timed pauses",
     )
     parser.add_argument("--list-voices", action="store_true", help="List installed `say` voices and exit")
+    parser.add_argument("--json", action="store_true", help="Print resolved lines as JSON and exit, without speaking")
     args = parser.parse_args()
 
     if args.list_voices:
@@ -201,6 +212,11 @@ def main() -> int:
         return 1
 
     lines = load_scenario(args.scenario, args.voice, args.rate)
+
+    if args.json:
+        print_json(lines)
+        return 0
+
     run_scenario(lines, args.start_at, args.dry_run, args.interactive)
     return 0
 

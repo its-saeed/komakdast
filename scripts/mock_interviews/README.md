@@ -34,10 +34,12 @@ the scenario or line level, or pass `--voice`, to override it. List installed vo
 
 ## Workflow
 
-1. Start a Meetily recording, enable "Detect Questions".
+1. Start a Meetily recording.
 2. Run `python mock_interview.py mock_interviews/<scenario>.yaml` from another terminal.
-3. Watch the recording pick up each line and (after its `pause_after`) surface a detected
-   question.
+3. Once it's done (or at any point during it), click "Extract Questions" and check what got
+   detected - especially whether related, closely-spaced questions were combined into one
+   item rather than split apart (see `system-design-cache.yaml` for a scenario built to
+   exercise that).
 4. Stop the recording and review the results.
 
 By default lines auto-advance after their `pause_after`. Pass `--interactive`/`-i` to control
