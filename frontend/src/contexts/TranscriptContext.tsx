@@ -13,6 +13,8 @@ import {
   areQuestionsSimilar,
   assessQuestionCandidate,
   getStrongQuestionCandidates,
+  mergeQuestionContinuation,
+  preferCompleteQuestionText,
   shouldHoldQuestionCandidate,
 } from '@/lib/question-detection';
 
@@ -679,7 +681,16 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       })
         .then(items => {
           lastExtractedSequenceIdRef.current = highestSequenceId;
-          applyDetectedItems(items.length > 0 ? items : fallbackItems);
+          const completedItems = items.map(item => ({
+            ...item,
+            text: preferCompleteQuestionText(
+              item.updates
+                ? mergeQuestionContinuation(item.updates, item.text)
+                : item.text,
+              fallbackItems.map(fallback => fallback.text)
+            ),
+          }));
+          applyDetectedItems(completedItems.length > 0 ? completedItems : fallbackItems);
         })
         .catch(error => {
           console.warn('[QuestionDetection] Failed to extract questions:', error);
