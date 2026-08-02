@@ -587,6 +587,7 @@ pub async fn api_get_interview_settings<R: Runtime>(
 
 /// Saves interview mode's "Ask" settings
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn api_save_interview_settings<R: Runtime>(
     _app: AppHandle<R>,
     state: tauri::State<'_, AppState>,
@@ -597,6 +598,9 @@ pub async fn api_save_interview_settings<R: Runtime>(
     vision_use_interview_model: bool,
     vision_provider: Option<String>,
     vision_model: Option<String>,
+    extraction_use_interview_model: bool,
+    extraction_provider: Option<String>,
+    extraction_model: Option<String>,
     clipboard_watch_enabled: bool,
 ) -> Result<serde_json::Value, String> {
     SettingsRepository::save_interview_settings(
@@ -608,6 +612,9 @@ pub async fn api_save_interview_settings<R: Runtime>(
         vision_use_interview_model,
         vision_provider.as_deref(),
         vision_model.as_deref(),
+        extraction_use_interview_model,
+        extraction_provider.as_deref(),
+        extraction_model.as_deref(),
         clipboard_watch_enabled,
     )
     .await

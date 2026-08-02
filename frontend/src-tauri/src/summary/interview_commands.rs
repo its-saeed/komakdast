@@ -15,7 +15,7 @@ use crate::database::repositories::setting::SettingsRepository;
 use crate::repo_index::query::fetch_repo_context;
 use crate::state::AppState;
 use crate::summary::llm_client::generate_summary;
-use crate::summary::llm_config::{resolve_interview_llm_config, resolve_vision_llm_config};
+use crate::summary::llm_config::{resolve_extraction_llm_config, resolve_interview_llm_config, resolve_vision_llm_config};
 use crate::summary::processor::clean_llm_markdown_output;
 use crate::summary::vision_client::extract_question_from_image;
 
@@ -42,11 +42,15 @@ const ASK_SPECIFIC_QUESTION_INSTRUCTIONS: &str = "Answer the specific question g
 /// `summarize_transcript_chunk`). Plain text response, no JSON.
 const ROLLING_SUMMARY_SYSTEM_PROMPT: &str = "You are compressing a running interview transcript into a concise summary for later reference. Preserve every distinct question asked and the key points of each answer given. Be terse - this summary will be combined with more recent raw transcript text, not read on its own. Respond in plain text only: no markdown code fences, no headers, no preamble.";
 
-/// Fixed find-questions-as-JSON contract for `extract_interview_questions`. The `updates`
-/// field lets the model connect a newly-completed question back to an already-detected
-/// PENDING one (by its exact original text) instead of reporting a fresh duplicate when a
-/// question happens to straddle two extraction cycles.
-const EXTRACT_QUESTIONS_JSON_INSTRUCTIONS: &str = r#"You are monitoring a live interview transcript incrementally, a small NEW excerpt at a time. Using the interview persona/context given above, identify EVERY distinct, complete question in the NEW excerpt that is relevant to this interview - technical questions, behavioral questions, requests to explain/design/code something, and follow-ups on the candidate's background all count, even if casually phrased. A single excerpt can contain more than one question asked back-to-back: report ALL of them, not just the most recent or most prominent one - never stop after the first match. Only exclude small talk and pure logistics (e.g. "can you hear me?", "let's take a break") and incomplete trailing fragments that are still mid-sentence; do not use "filler" as an excuse to drop a real question. You may also be given a list of PENDING questions already detected earlier in this session but not yet answered. For each question found: if it clarifies, extends, or corrects one of the PENDING questions, set "updates" to that pending question's exact original text; if it is new and unrelated to any pending question, set "updates" to null. Do not re-report a pending question the NEW excerpt doesn't affect - simply omit it. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"questions": [{"text": "<question text>", "updates": "<exact pending text or null>"}]}. If no new or updated question is present, respond exactly with: {"questions": []}"#;
+/// Fixed find-questions-as-JSON contract for `extract_interview_questions`. Manually
+/// triggered (an "Extract Questions" button, not a background timer) over the WHOLE
+/// transcript window since the candidate's last extraction - one line per speech segment,
+/// each prefixed with its [mm:ss] timestamp. Grouping related multi-part questions into one
+/// item is the model's job precisely because it can see the whole window and the real gaps
+/// between segments at once; splitting extraction into smaller per-segment/per-turn calls
+/// (tried and abandoned) blinds each call to the others and defeats grouping whenever a
+/// natural pause separates two related follow-ups, which is common in real speech.
+const EXTRACT_QUESTIONS_JSON_INSTRUCTIONS: &str = r#"You are given the interviewer's transcript since the candidate last requested extraction - potentially several minutes of it, one line per speech segment, each prefixed with its timestamp in [mm:ss] format (time since the interview started). Using the interview persona/context given above, find every distinct GROUP of question(s) the interviewer asked in this window: technical questions, behavioral questions, requests to explain/design/code something, and follow-ups on the candidate's background all count, even if casually phrased. Timestamps are your PRIMARY signal for grouping, not wording: if consecutive lines are only a few seconds apart (roughly under 10 seconds) and on the same general topic, combine them into ONE item by default - do this even when each line is its own grammatically-complete sentence and there is no "and"/"also"/other linking word joining them, since real speech often asks connected follow-ups as separate short sentences with brief pauses, not one run-on sentence. For example, three separate lines like "[00:03] How would you design a rate limiter?", "[00:09] What trade-offs would you consider?", "[00:15] How would you test it?" are three parts of ONE connected line of questioning (same topic, only a few seconds apart each) and MUST be returned as a SINGLE combined item, never as three. Only start a new item when the topic clearly changes, or there is a large time gap (tens of seconds or more) with unrelated conversation in between. For each item, write out the COMPLETE combined question text, preserving every part and the interviewer's technical wording (you may smooth out disfluencies and transcription noise, and drop the timestamps themselves from the output text). Ignore statements, acknowledgements, filler, small talk, and pure logistics (e.g. "can you hear me?", "let's take a break"). You may also be given a list of PENDING questions already detected but not yet answered - do not re-report one of those unless this window adds new related content to it. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"questions": [{"text": "<complete combined question text>"}]}. If nothing was asked, respond exactly with: {"questions": []}"#;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct InterviewAnswer {
@@ -60,12 +64,14 @@ struct AskLlmResponse {
     answer: Option<String>,
 }
 
-/// One question found by `extract_interview_questions` - `updates`, when present, names the
-/// exact text of an already-`pending` `DetectedQuestion` (frontend-side) that this refines,
-/// so the frontend can replace it in place instead of adding a duplicate.
+/// One question found by `extract_interview_questions`. `updates` is a legacy field from
+/// the old incremental-excerpt contract (cross-cycle refinement links); the current
+/// turn-based prompt no longer asks the model to produce it, so it defaults to `None` when
+/// absent from the response - kept for wire compatibility with the frontend merge logic.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractedQuestionItem {
     pub text: String,
+    #[serde(default)]
     pub updates: Option<String>,
 }
 
@@ -74,55 +80,64 @@ struct ExtractQuestionsLlmResponse {
     questions: Vec<ExtractedQuestionItem>,
 }
 
-/// Parses the extraction response, with a best-effort repair pass if strict parsing fails.
-/// Small local models occasionally emit their end-of-generation token before finishing a
-/// longer multi-question response, leaving the JSON missing its closing braces/brackets
-/// (observed directly with the qwen3.5:4b built-in model on a 3-question excerpt). Rather
-/// than losing the whole (correctly-formed-up-to-that-point) response, count any unterminated
-/// `{`/`[` outside of string content and append the matching closers before retrying once.
+/// Best-effort repair for a JSON value that got cut off mid-generation - small local models
+/// occasionally emit their end-of-generation token before finishing a response, leaving
+/// valid-so-far JSON missing its closing braces/brackets (observed directly with the
+/// qwen3.5:4b built-in model on a multi-question response). Counts unterminated `{`/`[`
+/// outside of string content and appends the matching closers. Returns `None` if the input
+/// already looks complete (no repair to attempt).
+fn repair_truncated_json(s: &str) -> Option<String> {
+    let mut closers = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in s.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => closers.push('}'),
+            '[' => closers.push(']'),
+            '}' | ']' => {
+                closers.pop();
+            }
+            _ => {}
+        }
+    }
+
+    if closers.is_empty() && !in_string {
+        return None;
+    }
+
+    let mut repaired = s.trim_end().to_string();
+    if in_string {
+        repaired.push('"');
+    }
+    while let Some(closer) = closers.pop() {
+        repaired.push(closer);
+    }
+    Some(repaired)
+}
+
+/// Parses the extraction response, retrying once through `repair_truncated_json` if strict
+/// parsing fails - rather than losing the whole (correctly-formed-up-to-that-point) response
+/// to a truncated final brace.
 fn parse_questions_response(cleaned: &str) -> Result<ExtractQuestionsLlmResponse, serde_json::Error> {
     match serde_json::from_str::<ExtractQuestionsLlmResponse>(cleaned) {
         Ok(parsed) => Ok(parsed),
-        Err(original_err) => {
-            let mut closers = Vec::new();
-            let mut in_string = false;
-            let mut escaped = false;
-            for ch in cleaned.chars() {
-                if in_string {
-                    if escaped {
-                        escaped = false;
-                    } else if ch == '\\' {
-                        escaped = true;
-                    } else if ch == '"' {
-                        in_string = false;
-                    }
-                    continue;
-                }
-                match ch {
-                    '"' => in_string = true,
-                    '{' => closers.push('}'),
-                    '[' => closers.push(']'),
-                    '}' | ']' => {
-                        closers.pop();
-                    }
-                    _ => {}
-                }
+        Err(original_err) => match repair_truncated_json(cleaned) {
+            Some(repaired) => {
+                serde_json::from_str::<ExtractQuestionsLlmResponse>(&repaired).map_err(|_| original_err)
             }
-
-            if closers.is_empty() && !in_string {
-                return Err(original_err);
-            }
-
-            let mut repaired = cleaned.trim_end().to_string();
-            if in_string {
-                repaired.push('"');
-            }
-            while let Some(closer) = closers.pop() {
-                repaired.push(closer);
-            }
-
-            serde_json::from_str::<ExtractQuestionsLlmResponse>(&repaired).map_err(|_| original_err)
-        }
+            None => Err(original_err),
+        },
     }
 }
 
@@ -422,13 +437,14 @@ pub async fn summarize_transcript_chunk<R: Runtime>(
     Ok(clean_llm_markdown_output(&raw))
 }
 
-/// Extracts distinct interviewer questions from a small NEW increment of transcript,
-/// called on a debounce timer from the frontend (see `TranscriptContext.tsx`'s live
-/// question detection). `pending_questions` carries the text of questions already
-/// detected but not yet answered, so the model can report an `updates` link instead of a
-/// duplicate when the new excerpt completes/clarifies one of them. Runs silently in the
-/// background (not user-initiated) - an empty result is a normal, successful `Ok(vec![])`,
-/// not an error.
+/// Extracts the question(s) asked since the candidate's last extraction, triggered by the
+/// "Extract Questions" button (see `TranscriptContext.tsx`'s `extractQuestionsNow`) rather
+/// than a background timer. `transcript_text` is the whole window since the last click,
+/// pre-formatted frontend-side as one `[mm:ss] text` line per segment so the model can use
+/// real timing (not a pre-computed boundary) to decide which related questions to combine
+/// into a single item. `pending_questions` carries already-detected unanswered questions so
+/// a window that merely repeats one returns empty for it. An empty result is a normal,
+/// successful `Ok(vec![])`, not an error - the window may simply contain no questions.
 #[tauri::command]
 pub async fn extract_interview_questions<R: Runtime>(
     app: AppHandle<R>,
@@ -462,10 +478,10 @@ pub async fn extract_interview_questions<R: Runtime>(
     let persona = resolve_persona(role_prompt.as_deref(), interview_settings.system_prompt.as_deref());
     let system_prompt = format!("{persona}\n\n{EXTRACT_QUESTIONS_JSON_INSTRUCTIONS}");
 
-    let (resolved, model_name) = resolve_interview_llm_config(pool).await?;
+    let (resolved, model_name) = resolve_extraction_llm_config(pool).await?;
 
     let user_prompt = if pending_questions.is_empty() {
-        format!("NEW transcript excerpt:\n{truncated}")
+        format!("Transcript since last extraction (each line timestamped [mm:ss]):\n{truncated}")
     } else {
         let pending_list = pending_questions
             .iter()
@@ -473,13 +489,21 @@ pub async fn extract_interview_questions<R: Runtime>(
             .collect::<Vec<_>>()
             .join("\n");
         format!(
-            "PENDING questions already detected but not yet answered:\n{pending_list}\n\nNEW transcript excerpt:\n{truncated}"
+            "PENDING questions already detected but not yet answered:\n{pending_list}\n\nTranscript since last extraction (each line timestamped [mm:ss]):\n{truncated}"
         )
     };
     let user_prompt = with_session_context(user_prompt, session_context.as_deref());
 
     let app_data_dir = app.path().app_data_dir().ok();
     let client = Client::new();
+
+    log::info!(
+        "[extract_interview_questions] Sending request - provider={:?} model={}\n--- system prompt ---\n{}\n--- user prompt ---\n{}",
+        resolved.provider,
+        model_name,
+        system_prompt,
+        user_prompt
+    );
 
     let raw = generate_summary(
         &client,
@@ -497,6 +521,8 @@ pub async fn extract_interview_questions<R: Runtime>(
         None,
     )
     .await?;
+
+    log::info!("[extract_interview_questions] Raw model response:\n{}", raw);
 
     let cleaned = clean_llm_markdown_output(&raw);
     let parsed = parse_questions_response(&cleaned)
@@ -534,3 +560,4 @@ pub async fn answer_detected_question<R: Runtime>(
     )
     .await
 }
+

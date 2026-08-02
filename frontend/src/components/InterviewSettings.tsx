@@ -52,6 +52,9 @@ interface InterviewSettingsDto {
   vision_use_interview_model: boolean;
   vision_provider: string | null;
   vision_model: string | null;
+  extraction_use_interview_model: boolean;
+  extraction_provider: string | null;
+  extraction_model: string | null;
   clipboard_watch_enabled: boolean;
 }
 
@@ -301,6 +304,9 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
   const [visionUseInterviewModel, setVisionUseInterviewModel] = useState(true);
   const [visionProvider, setVisionProvider] = useState('openai');
   const [visionModel, setVisionModel] = useState('');
+  const [extractionUseInterviewModel, setExtractionUseInterviewModel] = useState(true);
+  const [extractionProvider, setExtractionProvider] = useState('openai');
+  const [extractionModel, setExtractionModel] = useState('');
   const [clipboardWatchEnabled, setClipboardWatchEnabled] = useState(false);
   const [cbmInstalled, setCbmInstalled] = useState<boolean | null>(null);
   const [activeRepo, setActiveRepo] = useState<ActiveRepoStatus | null>(null);
@@ -334,6 +340,9 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
         setVisionUseInterviewModel(settings.vision_use_interview_model);
         if (settings.vision_provider) setVisionProvider(settings.vision_provider);
         if (settings.vision_model) setVisionModel(settings.vision_model);
+        setExtractionUseInterviewModel(settings.extraction_use_interview_model);
+        if (settings.extraction_provider) setExtractionProvider(settings.extraction_provider);
+        if (settings.extraction_model) setExtractionModel(settings.extraction_model);
         setClipboardWatchEnabled(settings.clipboard_watch_enabled);
       } catch (error) {
         console.error('Failed to load interview settings:', error);
@@ -390,6 +399,9 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
         visionUseInterviewModel,
         visionProvider: visionUseInterviewModel ? null : visionProvider,
         visionModel: visionUseInterviewModel ? null : (visionModel.trim() || null),
+        extractionUseInterviewModel,
+        extractionProvider: extractionUseInterviewModel ? null : extractionProvider,
+        extractionModel: extractionUseInterviewModel ? null : (extractionModel.trim() || null),
         clipboardWatchEnabled: effectiveClipboardWatchEnabled,
       });
       window.dispatchEvent(new CustomEvent('interview-clipboard-watch-changed', {
@@ -400,6 +412,7 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
         use_summary_model: useSummaryModel.toString(),
         provider: useSummaryModel ? 'summary' : provider,
         vision_use_interview_model: visionUseInterviewModel.toString(),
+        extraction_use_interview_model: extractionUseInterviewModel.toString(),
         clipboard_watch_enabled: effectiveClipboardWatchEnabled.toString(),
       });
     } catch (error) {
@@ -536,6 +549,60 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
 
           <p className="text-xs text-gray-500">
             Uses the API key already configured for this provider in the Ai Summary tab.
+          </p>
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <Label className="block text-sm font-medium text-gray-700">Question Extraction Model</Label>
+        <p className="text-xs text-gray-500">
+          The model used when you click "Extract Questions" to find and group questions from your transcript.
+        </p>
+        <div className="flex items-center justify-between p-4 border rounded-lg">
+          <div className="flex-1">
+            <div className="font-medium">Use the same model as Ask Answer</div>
+            <div className="text-sm text-gray-600">
+              Turn this off to use a different (e.g. more reliable or faster) model just for
+              extraction, while answers still use your regular interview model above.
+            </div>
+          </div>
+          <Switch
+            checked={extractionUseInterviewModel}
+            onCheckedChange={setExtractionUseInterviewModel}
+            disabled={saving}
+          />
+        </div>
+      </div>
+
+      {!extractionUseInterviewModel && (
+        <div className="space-y-4 p-4 border rounded-lg bg-gray-50">
+          <div>
+            <Label className="block text-sm font-medium text-gray-700 mb-1">Extraction Provider</Label>
+            <Select value={extractionProvider} onValueChange={setExtractionProvider}>
+              <SelectTrigger className="focus:ring-1 focus:ring-blue-500 focus:border-blue-500">
+                <SelectValue placeholder="Select provider" />
+              </SelectTrigger>
+              <SelectContent>
+                {INTERVIEW_PROVIDERS.map((p) => (
+                  <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          {extractionProvider !== 'builtin-ai' && (
+            <div>
+              <Label className="block text-sm font-medium text-gray-700 mb-1">Extraction Model</Label>
+              <Input
+                value={extractionModel}
+                onChange={(e) => setExtractionModel(e.target.value)}
+                placeholder={MODEL_PLACEHOLDER[extractionProvider] || 'model name'}
+              />
+            </div>
+          )}
+
+          <p className="text-xs text-gray-500">
+            Uses the API key/endpoint already configured for this provider in the Ai Summary tab.
           </p>
         </div>
       )}

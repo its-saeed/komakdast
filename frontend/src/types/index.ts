@@ -128,11 +128,13 @@ export interface TranscriptSegmentData {
 
 // Live question detection: session-scoped question state used by the interview monitor.
 // Answered questions stay in this list so newer questions can stack above them.
+// 'archived' = manually archived or auto-archived after its countdown (attentionUntil)
+// expired unanswered - moved out of the Current tab into History, not deleted.
 export interface DetectedQuestion {
   id: string;
   text: string;
   source: 'transcript' | 'screenshot';
-  status: 'pending' | 'answering' | 'answered';
+  status: 'pending' | 'answering' | 'answered' | 'archived';
   createdAt: number;
   updatedAt: number;
   attentionUntil: number;

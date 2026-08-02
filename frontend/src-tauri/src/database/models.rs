@@ -120,6 +120,16 @@ pub struct Setting {
     #[sqlx(rename = "interviewVisionModel")]
     #[serde(rename = "interviewVisionModel")]
     pub interview_vision_model: Option<String>,
+    /// Manual "Extract Questions" step: optional independent provider/model override
+    #[sqlx(rename = "interviewExtractionUseInterviewModel")]
+    #[serde(rename = "interviewExtractionUseInterviewModel")]
+    pub interview_extraction_use_interview_model: bool,
+    #[sqlx(rename = "interviewExtractionProvider")]
+    #[serde(rename = "interviewExtractionProvider")]
+    pub interview_extraction_provider: Option<String>,
+    #[sqlx(rename = "interviewExtractionModel")]
+    #[serde(rename = "interviewExtractionModel")]
+    pub interview_extraction_model: Option<String>,
     /// Opt-in clipboard watching for GitHub repo URLs, gated on codebase-memory-mcp being installed
     #[sqlx(rename = "interviewClipboardWatchEnabled")]
     #[serde(rename = "interviewClipboardWatchEnabled")]

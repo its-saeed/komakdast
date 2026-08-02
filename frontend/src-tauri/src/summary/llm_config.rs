@@ -145,6 +145,42 @@ pub async fn resolve_interview_llm_config(
     }
 }
 
+/// Resolves the provider/model config for the manual "Extract Questions" step only.
+/// Defaults to the same config as `resolve_interview_llm_config`; when overridden, lets the
+/// user point extraction at a different (e.g. more reliable/faster) model than the one used
+/// to answer questions, without affecting the Ask/answer flow.
+pub async fn resolve_extraction_llm_config(
+    pool: &SqlitePool,
+) -> Result<(ResolvedLlmConfig, String), String> {
+    let interview_settings = SettingsRepository::get_interview_settings(pool)
+        .await
+        .map_err(|e| format!("Failed to load interview settings: {e}"))?;
+
+    if interview_settings.extraction_use_interview_model {
+        resolve_interview_llm_config(pool).await
+    } else {
+        let provider = interview_settings
+            .extraction_provider
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .ok_or_else(|| {
+                "Question extraction provider not configured. Set one in Settings > Interview."
+                    .to_string()
+            })?;
+        let model = interview_settings
+            .extraction_model
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .ok_or_else(|| {
+                "Question extraction model not configured. Set one in Settings > Interview."
+                    .to_string()
+            })?
+            .to_string();
+        let resolved = resolve_llm_config(pool, provider).await?;
+        Ok((resolved, model))
+    }
+}
+
 /// Resolves the provider/model config for the screenshot vision (image -> question text)
 /// step only. Defaults to the same config as `resolve_interview_llm_config`; when
 /// overridden, the frontend restricts the choice to vision-capable providers

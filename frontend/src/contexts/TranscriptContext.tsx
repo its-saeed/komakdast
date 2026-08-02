@@ -9,14 +9,7 @@ import { transcriptService } from '@/services/transcriptService';
 import { recordingService } from '@/services/recordingService';
 import { indexedDBService } from '@/services/indexedDBService';
 import { invoke } from '@tauri-apps/api/core';
-import {
-  areQuestionsSimilar,
-  assessQuestionCandidate,
-  getStrongQuestionCandidates,
-  mergeQuestionContinuation,
-  preferCompleteQuestionText,
-  shouldHoldQuestionCandidate,
-} from '@/lib/question-detection';
+import { expirePendingQuestions, formatTimestampedWindow, mergeDetectedItems, MIN_EXTRACT_CHARS } from '@/lib/question-extraction';
 
 interface TranscriptContextType {
   transcripts: Transcript[];
@@ -33,11 +26,12 @@ interface TranscriptContextType {
   askInterviewQuestion: () => Promise<void>;
   answerFromScreenshot: (imageBase64: string) => Promise<void>;
   getCondensedTranscriptForRecap: () => string | null;
-  isQuestionDetectionEnabled: boolean;
-  setIsQuestionDetectionEnabled: (value: boolean) => void;
+  extractQuestionsNow: () => Promise<void>;
+  isExtracting: boolean;
   detectedQuestions: DetectedQuestion[];
   answerDetectedQuestion: (id: string) => Promise<void>;
   dismissDetectedQuestion: (id: string) => void;
+  archiveDetectedQuestion: (id: string) => void;
 }
 
 interface InterviewAnswerResult {
@@ -50,13 +44,10 @@ interface InterviewAnswerResult {
 // later, the Interview Recap) doesn't rely on blindly truncating a long transcript.
 const ROLLING_SUMMARY_THRESHOLD_CHARS = 8_000;
 
-// Live question detection: how often to check for new questions while enabled and recording,
-// the minimum increment size worth extracting from (short utterances rarely contain a full
-// question), and a cap on pending (unanswered) detected questions kept at once.
-const QUESTION_EXTRACTION_INTERVAL_MS = 1500;
-const MIN_EXTRACT_CHARS = 12;
+// Question detection lifecycle limits (countdown/archive behavior, unrelated to how
+// extraction is triggered).
 const MAX_QUESTION_HISTORY = 12;
-const QUESTION_ATTENTION_WINDOW_MS = 10_000;
+const QUESTION_ATTENTION_WINDOW_MS = 20_000;
 const RECENT_DUPLICATE_WINDOW_MS = 90_000;
 
 const TranscriptContext = createContext<TranscriptContextType | undefined>(undefined);
@@ -85,14 +76,14 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
   const rollingSummaryCursorRef = useRef<number>(0);
   const isSummarizingRef = useRef<boolean>(false);
 
-  // Live question detection state: separate cursor/guard/interval from rolling summary above,
-  // since extraction runs on its own fixed cadence rather than a size threshold.
-  const [isQuestionDetectionEnabled, setIsQuestionDetectionEnabled] = useState(true);
+  // Manual question extraction state: extractionWatermarkRef tracks the highest
+  // sequence_id already sent to the model on a previous "Extract Questions" click, so the
+  // next click only sends what's new since then.
   const [detectedQuestions, setDetectedQuestions] = useState<DetectedQuestion[]>([]);
   const detectedQuestionsRef = useRef<DetectedQuestion[]>([]);
-  const lastExtractedSequenceIdRef = useRef<number>(0);
+  const extractionWatermarkRef = useRef<number>(0);
+  const [isExtracting, setIsExtracting] = useState(false);
   const isExtractingRef = useRef<boolean>(false);
-  const extractionIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Keep ref updated with current transcripts
   useEffect(() => {
@@ -574,147 +565,10 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       });
   }, [transcripts]);
 
-  // Live question detection: runs on a fixed tick while enabled and recording, rather
-  // than a debounce that resets on every new transcript segment. A debounce keyed off
-  // `transcripts` never fires in a real back-and-forth interview, since in-progress partial
-  // segments from either side keep re-arming it - there's rarely a true multi-second silence
-  // gap across both channels at once. A periodic tick instead just checks, every cycle,
-  // whether enough NEW text has accumulated since the last extraction and fires if so -
-  // matching "roughly every few seconds of speech" rather than "only after a real pause".
-  useEffect(() => {
-    if (!isQuestionDetectionEnabled || !recordingState.isRecording) {
-      return;
-    }
-
-    const applyDetectedItems = (items: { text: string; updates: string | null }[]) => {
-      if (items.length === 0) return;
-
-      setDetectedQuestions(prev => {
-        let next = [...prev];
-        const now = Date.now();
-
-        for (const item of items) {
-          const trimmedText = item.text.trim();
-          if (!trimmedText) continue;
-
-          const targetIndex = next.findIndex(q =>
-            q.status !== 'answered' && (
-              (item.updates && areQuestionsSimilar(q.text, item.updates)) ||
-              areQuestionsSimilar(q.text, trimmedText)
-            )
-          );
-
-          if (targetIndex !== -1) {
-            next[targetIndex] = {
-              ...next[targetIndex],
-              text: trimmedText,
-              updatedAt: now,
-              attentionUntil: now + QUESTION_ATTENTION_WINDOW_MS,
-            };
-            continue;
-          }
-
-          const isRecentDuplicate = next.some(q =>
-            now - q.updatedAt <= RECENT_DUPLICATE_WINDOW_MS &&
-            areQuestionsSimilar(q.text, trimmedText)
-          );
-          if (isRecentDuplicate) continue;
-
-          next = [
-            {
-              id: `dq-${now}-${Math.random().toString(36).slice(2, 8)}`,
-              text: trimmedText,
-              source: 'transcript',
-              status: 'pending',
-              createdAt: now,
-              updatedAt: now,
-              attentionUntil: now + QUESTION_ATTENTION_WINDOW_MS,
-            },
-            ...next,
-          ];
-        }
-
-        return next.slice(0, MAX_QUESTION_HISTORY);
-      });
-    };
-
-    const runExtraction = () => {
-      if (isExtractingRef.current) return;
-
-      const increment = transcriptsRef.current.filter(
-        t => t.kind !== 'ai_answer' &&
-          t.is_partial !== true &&
-          (t.sequence_id ?? 0) > lastExtractedSequenceIdRef.current
-      );
-      const incrementText = increment.map(t => t.text).join('\n');
-
-      if (incrementText.trim().length < MIN_EXTRACT_CHARS) return;
-
-      const highestSequenceId = increment.reduce(
-        (max, t) => Math.max(max, t.sequence_id ?? 0),
-        lastExtractedSequenceIdRef.current
-      );
-
-      const pendingTexts = detectedQuestionsRef.current
-        .filter(q => q.status === 'pending')
-        .map(q => q.text);
-
-      // Score individual utterances before the whole batch. A common live batch is
-      // "Okay.\nHow would you scale this?"; scoring only its first word would hide the
-      // valid second sentence behind an acknowledgement.
-      const fallbackItems = getStrongQuestionCandidates(incrementText)
-        .map(text => ({ text, updates: null }));
-      const assessment = assessQuestionCandidate(incrementText);
-      if (fallbackItems.length === 0 && assessment.decision === 'ignore') {
-        if (!shouldHoldQuestionCandidate(assessment) || incrementText.length > 280) {
-          lastExtractedSequenceIdRef.current = highestSequenceId;
-        }
-        return;
-      }
-
-      isExtractingRef.current = true;
-      invoke<{ text: string; updates: string | null }[]>('extract_interview_questions', {
-        transcriptText: incrementText,
-        pendingQuestions: pendingTexts,
-        rolePrompt,
-        sessionContext,
-      })
-        .then(items => {
-          lastExtractedSequenceIdRef.current = highestSequenceId;
-          const completedItems = items.map(item => ({
-            ...item,
-            text: preferCompleteQuestionText(
-              item.updates
-                ? mergeQuestionContinuation(item.updates, item.text)
-                : item.text,
-              fallbackItems.map(fallback => fallback.text)
-            ),
-          }));
-          applyDetectedItems(completedItems.length > 0 ? completedItems : fallbackItems);
-        })
-        .catch(error => {
-          console.warn('[QuestionDetection] Failed to extract questions:', error);
-          lastExtractedSequenceIdRef.current = highestSequenceId;
-          applyDetectedItems(fallbackItems);
-        })
-        .finally(() => {
-          isExtractingRef.current = false;
-        });
-    };
-
-    extractionIntervalRef.current = setInterval(runExtraction, QUESTION_EXTRACTION_INTERVAL_MS);
-
-    return () => {
-      if (extractionIntervalRef.current) {
-        clearInterval(extractionIntervalRef.current);
-        extractionIntervalRef.current = null;
-      }
-    };
-  }, [isQuestionDetectionEnabled, recordingState.isRecording, rolePrompt, sessionContext]);
-
-  // Builds the effective transcript text for Ask/screenshot context: the rolling summary
-  // (if one has been generated) followed by the raw tail since its cursor, instead of the
-  // full raw transcript - keeps long interviews' context bounded without blind truncation.
+  // Builds the effective transcript text for Ask/screenshot/answer context: the rolling
+  // summary (if one has been generated) followed by the raw tail since its cursor, instead
+  // of the full raw transcript - keeps long interviews' context bounded without blind
+  // truncation.
   const buildEffectiveTranscriptText = useCallback(() => {
     const realTranscripts = transcriptsRef.current.filter(t => t.kind !== 'ai_answer');
 
@@ -731,6 +585,83 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       ? `${rollingSummaryRef.current}\n\n${tail}`
       : rollingSummaryRef.current;
   }, []);
+
+  // Manual question extraction: triggered by the "Extract Questions" button
+  // (AiResponsePanel.tsx), not a background timer. Gathers every final transcript segment
+  // since the last extraction, formats each with its real [mm:ss] audio timestamp, and
+  // sends the whole window to the model in ONE call - grouping related, closely-spaced
+  // questions into a single item is the model's job precisely because it can see the whole
+  // window and the real gaps between segments at once (see EXTRACT_QUESTIONS_JSON_INSTRUCTIONS
+  // in interview_commands.rs). Splitting extraction into smaller per-segment/per-turn calls
+  // was tried and abandoned: it blinds each call to the others and defeats grouping whenever
+  // a natural pause separates two related follow-ups, which is common in real speech.
+  const extractQuestionsNow = useCallback(async () => {
+    if (isExtractingRef.current) return;
+
+    const newSegments = transcriptsRef.current.filter(t =>
+      t.kind !== 'ai_answer' &&
+      t.is_partial !== true &&
+      typeof t.sequence_id === 'number' &&
+      t.sequence_id > extractionWatermarkRef.current
+    );
+
+    const windowText = formatTimestampedWindow(
+      newSegments.map(t => ({
+        audioStartTime: t.audio_start_time ?? t.chunk_start_time ?? 0,
+        text: t.text,
+      }))
+    );
+
+    if (windowText.trim().length < MIN_EXTRACT_CHARS) {
+      toast.info('Nothing new to extract yet.');
+      return;
+    }
+
+    const highestSequenceId = newSegments.reduce(
+      (max, t) => Math.max(max, t.sequence_id ?? 0),
+      extractionWatermarkRef.current
+    );
+
+    const pendingTexts = detectedQuestionsRef.current
+      .filter(q => q.status === 'pending')
+      .map(q => q.text);
+
+    isExtractingRef.current = true;
+    setIsExtracting(true);
+    try {
+      const items = await invoke<{ text: string; updates: string | null }[]>('extract_interview_questions', {
+        transcriptText: windowText,
+        pendingQuestions: pendingTexts,
+        rolePrompt,
+        sessionContext,
+      });
+
+      // Advance the watermark on success even if nothing was found - this window has been
+      // legitimately covered. On failure (caught below), leave it be so a retry re-sends
+      // this window instead of silently losing it.
+      extractionWatermarkRef.current = highestSequenceId;
+
+      if (items.length > 0) {
+        const now = Date.now();
+        setDetectedQuestions(prev => mergeDetectedItems(prev, items, {
+          now,
+          attentionWindowMs: QUESTION_ATTENTION_WINDOW_MS,
+          recentDuplicateWindowMs: RECENT_DUPLICATE_WINDOW_MS,
+          maxHistory: MAX_QUESTION_HISTORY,
+          createId: () => `dq-${now}-${Math.random().toString(36).slice(2, 8)}`,
+        }));
+      } else {
+        toast.info('No new questions found.');
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('Failed to extract questions:', message);
+      toast.error(message || 'Failed to extract questions.');
+    } finally {
+      isExtractingRef.current = false;
+      setIsExtracting(false);
+    }
+  }, [rolePrompt, sessionContext]);
 
   // Only meaningful once a rolling summary actually exists (i.e. the interview was long
   // enough to trigger one) - used to hand the condensed transcript off to the Interview
@@ -840,6 +771,28 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     setDetectedQuestions(prev => prev.filter(q => q.id !== id));
   }, []);
 
+  // Moves a question (pending or already answered) to History without deleting it - unlike
+  // dismiss/discard, which removes it entirely.
+  const archiveDetectedQuestion = useCallback((id: string) => {
+    setDetectedQuestions(prev => prev.map(q => (
+      q.id === id ? { ...q, status: 'archived', updatedAt: Date.now() } : q
+    )));
+  }, []);
+
+  // Countdown expiry sweep: auto-archives any pending question whose attentionUntil has
+  // passed, regardless of extraction activity. Only ticks while there's at least one
+  // pending question to check.
+  useEffect(() => {
+    const hasPending = detectedQuestions.some(q => q.status === 'pending');
+    if (!hasPending) return;
+
+    const interval = setInterval(() => {
+      setDetectedQuestions(prev => expirePendingQuestions(prev, Date.now()));
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [detectedQuestions]);
+
   // Force flush buffer (for final transcript processing)
   const flushBuffer = useCallback(() => {
     if (finalFlushRef.current) {
@@ -854,15 +807,9 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     rollingSummaryRef.current = null;
     rollingSummaryCursorRef.current = 0;
     clearSession();
-    // Live question detection: reset for the new session - safer default than carrying a
-    // prior toggle/pending list forward into a recording the user may not expect it on.
-    if (extractionIntervalRef.current) {
-      clearInterval(extractionIntervalRef.current);
-      extractionIntervalRef.current = null;
-    }
-    lastExtractedSequenceIdRef.current = 0;
+    // Manual question extraction: reset the watermark and question list for the new session.
+    extractionWatermarkRef.current = 0;
     setDetectedQuestions([]);
-    setIsQuestionDetectionEnabled(true);
     // Don't clear currentMeetingId here - it will be set by recording-started event
   }, [clearSession]);
 
@@ -904,11 +851,12 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     getCondensedTranscriptForRecap,
     askInterviewQuestion,
     answerFromScreenshot,
-    isQuestionDetectionEnabled,
-    setIsQuestionDetectionEnabled,
+    extractQuestionsNow,
+    isExtracting,
     detectedQuestions,
     answerDetectedQuestion,
     dismissDetectedQuestion,
+    archiveDetectedQuestion,
   };
 
   return (

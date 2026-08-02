@@ -357,6 +357,7 @@ impl SettingsRepository {
             r#"
             SELECT interviewSystemPrompt, interviewUseSummaryModel, interviewProvider, interviewModel,
                    interviewVisionUseInterviewModel, interviewVisionProvider, interviewVisionModel,
+                   interviewExtractionUseInterviewModel, interviewExtractionProvider, interviewExtractionModel,
                    interviewClipboardWatchEnabled
             FROM settings
             WHERE id = '1'
@@ -375,6 +376,9 @@ impl SettingsRepository {
                 vision_use_interview_model: record.get("interviewVisionUseInterviewModel"),
                 vision_provider: record.get("interviewVisionProvider"),
                 vision_model: record.get("interviewVisionModel"),
+                extraction_use_interview_model: record.get("interviewExtractionUseInterviewModel"),
+                extraction_provider: record.get("interviewExtractionProvider"),
+                extraction_model: record.get("interviewExtractionModel"),
                 clipboard_watch_enabled: record.get("interviewClipboardWatchEnabled"),
             }),
             None => Ok(InterviewSettings::default()),
@@ -382,6 +386,7 @@ impl SettingsRepository {
     }
 
     /// Saves interview mode's "Ask" settings
+    #[allow(clippy::too_many_arguments)]
     pub async fn save_interview_settings(
         pool: &SqlitePool,
         system_prompt: Option<&str>,
@@ -391,12 +396,15 @@ impl SettingsRepository {
         vision_use_interview_model: bool,
         vision_provider: Option<&str>,
         vision_model: Option<&str>,
+        extraction_use_interview_model: bool,
+        extraction_provider: Option<&str>,
+        extraction_model: Option<&str>,
         clipboard_watch_enabled: bool,
     ) -> std::result::Result<(), sqlx::Error> {
         sqlx::query(
             r#"
-            INSERT INTO settings (id, provider, model, whisperModel, interviewSystemPrompt, interviewUseSummaryModel, interviewProvider, interviewModel, interviewVisionUseInterviewModel, interviewVisionProvider, interviewVisionModel, interviewClipboardWatchEnabled)
-            VALUES ('1', 'openai', 'gpt-4o', 'large-v3', $1, $2, $3, $4, $5, $6, $7, $8)
+            INSERT INTO settings (id, provider, model, whisperModel, interviewSystemPrompt, interviewUseSummaryModel, interviewProvider, interviewModel, interviewVisionUseInterviewModel, interviewVisionProvider, interviewVisionModel, interviewExtractionUseInterviewModel, interviewExtractionProvider, interviewExtractionModel, interviewClipboardWatchEnabled)
+            VALUES ('1', 'openai', 'gpt-4o', 'large-v3', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             ON CONFLICT(id) DO UPDATE SET
                 interviewSystemPrompt = excluded.interviewSystemPrompt,
                 interviewUseSummaryModel = excluded.interviewUseSummaryModel,
@@ -405,6 +413,9 @@ impl SettingsRepository {
                 interviewVisionUseInterviewModel = excluded.interviewVisionUseInterviewModel,
                 interviewVisionProvider = excluded.interviewVisionProvider,
                 interviewVisionModel = excluded.interviewVisionModel,
+                interviewExtractionUseInterviewModel = excluded.interviewExtractionUseInterviewModel,
+                interviewExtractionProvider = excluded.interviewExtractionProvider,
+                interviewExtractionModel = excluded.interviewExtractionModel,
                 interviewClipboardWatchEnabled = excluded.interviewClipboardWatchEnabled
             "#,
         )
@@ -415,6 +426,9 @@ impl SettingsRepository {
         .bind(vision_use_interview_model)
         .bind(vision_provider)
         .bind(vision_model)
+        .bind(extraction_use_interview_model)
+        .bind(extraction_provider)
+        .bind(extraction_model)
         .bind(clipboard_watch_enabled)
         .execute(pool)
         .await?;
@@ -434,6 +448,10 @@ pub struct InterviewSettings {
     pub vision_use_interview_model: bool,
     pub vision_provider: Option<String>,
     pub vision_model: Option<String>,
+    #[serde(default = "default_use_summary_model")]
+    pub extraction_use_interview_model: bool,
+    pub extraction_provider: Option<String>,
+    pub extraction_model: Option<String>,
     #[serde(default)]
     pub clipboard_watch_enabled: bool,
 }
@@ -448,6 +466,9 @@ impl Default for InterviewSettings {
             vision_use_interview_model: true,
             vision_provider: None,
             vision_model: None,
+            extraction_use_interview_model: true,
+            extraction_provider: None,
+            extraction_model: None,
             clipboard_watch_enabled: false,
         }
     }
