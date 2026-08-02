@@ -1,4 +1,6 @@
 import React from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js/lib/core';
 import bash from 'highlight.js/lib/languages/bash';
 import css from 'highlight.js/lib/languages/css';
@@ -13,6 +15,7 @@ import { PictureInPicture2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { showAiAnswerOverlay } from '@/lib/ai-overlay';
 import { usePlatform } from '@/hooks/usePlatform';
+import { cn } from '@/lib/utils';
 
 interface AiAnswerCardProps {
   questionContext?: string;
@@ -54,48 +57,27 @@ function highlightedCode(code: string, languageHint: string): string {
   return hljs.highlightAuto(code).value;
 }
 
-// Splits fenced code blocks from prose while preserving their language hint.
-function renderAnswerContent(answer: string): React.ReactNode[] {
-  const nodes: React.ReactNode[] = [];
-  const fencedCodePattern = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  let partIndex = 0;
-
-  const appendProse = (prose: string) => {
-    if (!prose.trim()) return;
-
-    nodes.push(
-      <p key={`text-${partIndex++}`} className="whitespace-pre-wrap leading-relaxed">
-        {prose.trim()}
-      </p>
-    );
-  };
-
-  while ((match = fencedCodePattern.exec(answer)) !== null) {
-    appendProse(answer.slice(cursor, match.index));
-
-    const languageHint = match[1].trim().toLowerCase();
-    const code = match[2].replace(/^\n|\n$/g, '');
-    const displayLanguage = languageHint || 'code';
-
-    nodes.push(
-      <div key={`code-${partIndex++}`} className="my-3 overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
-        <div className="border-b border-slate-800 px-3 py-1 text-[10px] font-medium uppercase tracking-[0.08em] text-slate-400">
-          {displayLanguage}
-        </div>
-        <pre className="hljs m-0 overflow-x-auto p-3 text-sm leading-6">
-          <code dangerouslySetInnerHTML={{ __html: highlightedCode(code, languageHint) }} />
-        </pre>
-      </div>
-    );
-
-    cursor = fencedCodePattern.lastIndex;
-  }
-
-  appendProse(answer.slice(cursor));
-
-  return nodes;
+// `prose` (Tailwind Typography) gives real structure to the model's markdown - bold terms,
+// bullet/numbered lists, and section headers - instead of one flat wall of prose text. This
+// is the main lever for "skimmable under interview time pressure": a bolded phrase or a
+// bullet list scans far faster than an equivalent paragraph. Fenced code blocks opt out via
+// `not-prose` and keep their own highlight.js-based rendering (see the `pre`/`code`
+// overrides below) rather than Typography's generic <pre> styling.
+function proseClassName(isOverlay: boolean) {
+  return cn(
+    'prose max-w-none prose-base md:prose-lg',
+    isOverlay ? 'prose-invert' : 'prose-slate',
+    'prose-p:my-2 prose-p:leading-relaxed prose-p:whitespace-pre-wrap first:prose-p:mt-0 last:prose-p:mb-0',
+    'prose-headings:mb-1.5 prose-headings:mt-4 first:prose-headings:mt-0 prose-headings:text-sm prose-headings:font-semibold prose-headings:uppercase prose-headings:tracking-wide',
+    isOverlay ? 'prose-headings:text-slate-300' : 'prose-headings:text-slate-500',
+    'prose-strong:font-semibold',
+    isOverlay ? 'prose-strong:text-white' : 'prose-strong:text-slate-950',
+    'prose-ul:my-2 prose-ul:space-y-1 prose-ol:my-2 prose-ol:space-y-1 prose-li:my-0 prose-li:leading-relaxed prose-li:marker:text-blue-500',
+    'prose-a:font-medium prose-a:text-blue-600 prose-a:no-underline hover:prose-a:underline',
+    'prose-code:font-normal prose-code:before:content-none prose-code:after:content-none',
+    isOverlay ? 'prose-code:bg-white/10 prose-code:text-white' : 'prose-code:bg-slate-100 prose-code:text-slate-800',
+    'prose-table:text-sm'
+  );
 }
 
 export function AiAnswerCard({
@@ -105,6 +87,7 @@ export function AiAnswerCard({
   appearance = 'default',
 }: AiAnswerCardProps) {
   const platform = usePlatform();
+  const isOverlay = appearance === 'overlay';
 
   const openOverlay = async () => {
     try {
@@ -131,8 +114,40 @@ export function AiAnswerCard({
           </button>
         </div>
       )}
-      <div className={`space-y-2 text-base md:text-lg ${appearance === 'overlay' ? 'text-white' : 'text-slate-900'}`}>
-        {renderAnswerContent(answer)}
+      {/* Capped to a comfortable reading measure (~70 characters) rather than stretching to
+          the full panel width - the panel itself can be much wider than that on a large
+          monitor, and long lines are what make text slow to skim under time pressure. */}
+      <div className={cn('max-w-[70ch]', proseClassName(isOverlay))}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          components={{
+            pre({ children }) {
+              const codeElement = children as React.ReactElement<{ className?: string; children?: React.ReactNode }>;
+              const className = codeElement?.props?.className ?? '';
+              const match = /language-(\w+)/.exec(className);
+              const languageHint = (match?.[1] ?? '').toLowerCase();
+              const codeString = String(codeElement?.props?.children ?? '').replace(/\n$/, '');
+
+              return (
+                <div className="not-prose my-3 overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
+                  <div className="border-b border-slate-800 px-3 py-1 text-[10px] font-medium uppercase tracking-[0.08em] text-slate-400">
+                    {languageHint || 'code'}
+                  </div>
+                  <pre className="hljs m-0 overflow-x-auto p-3 text-sm leading-6">
+                    <code dangerouslySetInnerHTML={{ __html: highlightedCode(codeString, languageHint) }} />
+                  </pre>
+                </div>
+              );
+            },
+            // Only reached for genuine inline code - fenced blocks are fully handled by the
+            // `pre` override above, since remark never wraps inline code in a `pre` element.
+            code({ children }) {
+              return <code>{children}</code>;
+            },
+          }}
+        >
+          {answer}
+        </ReactMarkdown>
       </div>
     </div>
   );
