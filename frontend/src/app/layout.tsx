@@ -28,6 +28,7 @@ import { ImportAudioDialog, ImportDropOverlay } from '@/components/ImportAudio'
 import { ImportDialogProvider } from '@/contexts/ImportDialogContext'
 import { isAudioExtension, getAudioFormatsDisplayList } from '@/constants/audioFormats'
 import { usePathname } from 'next/navigation'
+import { GlobalInterviewShortcuts } from '@/components/GlobalInterviewShortcuts'
 
 
 const sourceSans3 = Source_Sans_3({
@@ -250,6 +251,7 @@ function AppShell({
                         <TooltipProvider>
                           <RecordingPostProcessingProvider>
                             <ImportDialogProvider onOpen={handleOpenImportDialog}>
+                              <GlobalInterviewShortcuts />
                               {/* Download progress toast provider - listens for background downloads */}
                               <DownloadProgressToastProvider />
 

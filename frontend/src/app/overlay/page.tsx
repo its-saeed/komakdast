@@ -1,13 +1,15 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { GripHorizontal, X } from 'lucide-react';
 import { AiAnswerCard } from '@/components/AiAnswerCard';
 import {
   AI_OVERLAY_EVENT,
+  AI_OVERLAY_CONTROL_EVENT,
   AI_OVERLAY_STORAGE_KEY,
+  type AiOverlayControl,
   type AiOverlayPayload,
 } from '@/lib/ai-overlay';
 
@@ -23,16 +25,27 @@ function readStoredAnswer(): AiOverlayPayload | null {
 
 export default function AiOverlayPage() {
   const [payload, setPayload] = useState<AiOverlayPayload | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setPayload(readStoredAnswer());
 
-    const unlisten = listen<AiOverlayPayload>(AI_OVERLAY_EVENT, event => {
+    const unlistenUpdate = listen<AiOverlayPayload>(AI_OVERLAY_EVENT, event => {
       setPayload(event.payload);
+    });
+    const unlistenControl = listen<AiOverlayControl>(AI_OVERLAY_CONTROL_EVENT, event => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      const distance = Math.max(160, Math.round(container.clientHeight * 0.7));
+      container.scrollBy({
+        top: event.payload === 'scroll-up' ? -distance : distance,
+        behavior: 'smooth',
+      });
     });
 
     return () => {
-      void unlisten.then(dispose => dispose());
+      void unlistenUpdate.then(dispose => dispose());
+      void unlistenControl.then(dispose => dispose());
     };
   }, []);
 
@@ -49,15 +62,15 @@ export default function AiOverlayPage() {
           </div>
           <button
             type="button"
-            onClick={() => void getCurrentWindow().close()}
+            onClick={() => void getCurrentWindow().hide()}
             className="grid h-6 w-6 place-items-center rounded-md text-slate-300 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
-            aria-label="Close AI answer overlay"
+            aria-label="Hide AI answer overlay"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-auto p-3">
+        <div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-auto p-3">
           {payload ? (
             <AiAnswerCard
               answer={payload.answer}

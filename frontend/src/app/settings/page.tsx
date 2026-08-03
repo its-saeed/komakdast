@@ -1,140 +1,230 @@
 'use client';
 
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
-import { ArrowLeft, Settings2, Mic, Database as DatabaseIcon, SparkleIcon, FlaskConical, Headphones } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  AudioLines,
+  Bot,
+  Command,
+  FileCheck2,
+  FlaskConical,
+  Info,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { invoke } from '@tauri-apps/api/core';
-import { motion } from 'framer-motion';
 import { TranscriptSettings } from '@/components/TranscriptSettings';
+import type { TranscriptModelProps } from '@/components/TranscriptSettings';
 import { RecordingSettings } from '@/components/RecordingSettings';
 import { PreferenceSettings } from '@/components/PreferenceSettings';
 import { SummaryModelSettings } from '@/components/SummaryModelSettings';
 import { InterviewSettings } from '@/components/InterviewSettings';
+import { ShortcutSettings } from '@/components/ShortcutSettings';
 import { BetaSettings } from '@/components/BetaSettings';
+import { About } from '@/components/About';
 import { useConfig } from '@/contexts/ConfigContext';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 
-// Tabs configuration (constant)
-const TABS = [
-  { value: 'general', label: 'General', icon: Settings2 },
-  { value: 'recording', label: 'Recordings', icon: Mic },
-  { value: 'Transcriptionmodels', label: 'Transcription', icon: DatabaseIcon },
-  { value: 'summaryModels', label: 'Summary', icon: SparkleIcon },
-  { value: 'interview', label: 'Interview', icon: Headphones },
-  { value: 'beta', label: 'Beta', icon: FlaskConical }
+const SETTINGS_SECTIONS = [
+  {
+    value: 'copilot',
+    label: 'Copilot',
+    description: 'Roles and context',
+    icon: Bot,
+  },
+  {
+    value: 'ai',
+    label: 'AI & Prompts',
+    description: 'Models and instructions',
+    icon: Sparkles,
+  },
+  {
+    value: 'shortcuts',
+    label: 'Shortcuts',
+    description: 'Global interview controls',
+    icon: Command,
+  },
+  {
+    value: 'audio',
+    label: 'Audio & Transcript',
+    description: 'Listening and capture',
+    icon: AudioLines,
+  },
+  {
+    value: 'after-interview',
+    label: 'After Interview',
+    description: 'Recap and language',
+    icon: FileCheck2,
+  },
+  {
+    value: 'privacy',
+    label: 'Privacy & Data',
+    description: 'Storage and analytics',
+    icon: ShieldCheck,
+  },
+  {
+    value: 'advanced',
+    label: 'Advanced',
+    description: 'Experimental features',
+    icon: FlaskConical,
+  },
+  {
+    value: 'about',
+    label: 'About',
+    description: 'Version and project',
+    icon: Info,
+  },
 ] as const;
+
+type SettingsSection = typeof SETTINGS_SECTIONS[number]['value'];
 
 export default function SettingsPage() {
   const router = useRouter();
   const { transcriptModelConfig, setTranscriptModelConfig } = useConfig();
+  const [activeSection, setActiveSection] = useState<SettingsSection>('copilot');
 
-  // Animation state for tabs
-  const [activeTab, setActiveTab] = useState('general');
-  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const [underlineStyle, setUnderlineStyle] = useState({ left: 0, width: 0 });
-
-  // Load saved transcript configuration on mount
   useEffect(() => {
     const loadTranscriptConfig = async () => {
       try {
-        const config = await invoke('api_get_transcript_config') as any;
+        const config = await invoke<TranscriptModelProps | null>('api_get_transcript_config');
         if (config) {
-          console.log('Loaded saved transcript config:', config);
           setTranscriptModelConfig({
             provider: config.provider || 'localWhisper',
             model: config.model || 'large-v3',
-            apiKey: config.apiKey || null
+            apiKey: config.apiKey || null,
           });
         }
       } catch (error) {
         console.error('Failed to load transcript config:', error);
       }
     };
-    loadTranscriptConfig();
+    void loadTranscriptConfig();
   }, [setTranscriptModelConfig]);
 
-  // Update underline position when active tab changes
-  useLayoutEffect(() => {
-    const activeIndex = TABS.findIndex(tab => tab.value === activeTab);
-    const activeTabElement = tabRefs.current[activeIndex];
-
-    if (activeTabElement) {
-      const { offsetLeft, offsetWidth } = activeTabElement;
-      setUnderlineStyle({ left: offsetLeft, width: offsetWidth });
-    }
-  }, [activeTab]);
-
-  return (
-    <div className="h-screen bg-gray-50 flex flex-col">
-      {/* Fixed Header */}
-      <div className="sticky top-0 z-10 bg-gray-50 border-b border-gray-200">
-        <div className="max-w-6xl mx-auto px-8 py-6">
-          <div className="flex items-center gap-4">
-            <button
-              onClick={() => router.back()}
-              className="flex items-center gap-2 text-gray-600 hover:text-gray-900 transition-colors"
-            >
-              <ArrowLeft className="w-5 h-5" />
-              <span>Back</span>
-            </button>
-            <h1 className="text-3xl font-bold">Settings</h1>
-          </div>
-        </div>
-      </div>
-
-      {/* Scrollable Content */}
-      <div className="flex-1 overflow-y-auto">
-        <div className="max-w-6xl mx-auto p-8 pt-6">
-          {/* Tabs */}
-          <Tabs value={activeTab} onValueChange={setActiveTab}>
-            <TabsList className="bg-transparent relative rounded-none border-b border-gray-200 p-0 h-auto">
-              {TABS.map((tab, index) => {
-                const Icon = tab.icon;
-                return (
-                  <TabsTrigger
-                    key={tab.value}
-                    value={tab.value}
-                    ref={el => { tabRefs.current[index] = el }}
-                    className="flex items-center gap-2 px-6 py-4 bg-transparent rounded-none border-0 data-[state=active]:bg-transparent data-[state=active]:text-blue-600 data-[state=active]:shadow-none text-gray-600 hover:text-gray-900 relative z-10"
-                  >
-                    <Icon className="w-4 h-4" />
-                    {tab.label}
-                  </TabsTrigger>
-                );
-              })}
-
-              <motion.div
-                className="absolute bottom-0 z-20 h-0.5 bg-blue-600"
-                layoutId="underline"
-                style={{ left: underlineStyle.left, width: underlineStyle.width }}
-                transition={{ type: 'spring', stiffness: 400, damping: 40 }}
-              />
-            </TabsList>
-
-            <TabsContent value="general">
-              <PreferenceSettings />
-            </TabsContent>
-            <TabsContent value="recording">
-              <RecordingSettings />
-            </TabsContent>
-            <TabsContent value="Transcriptionmodels">
+  const renderSection = () => {
+    switch (activeSection) {
+      case 'copilot':
+        return <InterviewSettings section="copilot" />;
+      case 'ai':
+        return <InterviewSettings section="ai" />;
+      case 'shortcuts':
+        return <ShortcutSettings />;
+      case 'audio':
+        return (
+          <div className="space-y-8">
+            <div>
+              <h2 className="text-xl font-semibold text-slate-950">Audio & Transcript</h2>
+              <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
+                Configure what Meetily listens to, how audio is captured, and how speech becomes text.
+              </p>
+            </div>
+            <RecordingSettings />
+            <div className="border-t border-slate-200 pt-8">
               <TranscriptSettings
                 transcriptModelConfig={transcriptModelConfig}
                 setTranscriptModelConfig={setTranscriptModelConfig}
               />
-            </TabsContent>
-            <TabsContent value="summaryModels">
-              <SummaryModelSettings />
-            </TabsContent>
-            <TabsContent value="interview">
-              <InterviewSettings />
-            </TabsContent>
-            <TabsContent value="beta" className="mt-6">
-              <BetaSettings />
-            </TabsContent>
-          </Tabs>
+            </div>
+          </div>
+        );
+      case 'after-interview':
+        return <SummaryModelSettings section="recap" />;
+      case 'privacy':
+        return (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-semibold text-slate-950">Privacy & Data</h2>
+              <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
+                Review notifications, local storage locations, and anonymous analytics preferences.
+              </p>
+            </div>
+            <PreferenceSettings />
+          </div>
+        );
+      case 'advanced':
+        return (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-semibold text-slate-950">Advanced</h2>
+              <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
+                Try experimental features that may change before they become part of the interview workflow.
+              </p>
+            </div>
+            <BetaSettings />
+          </div>
+        );
+      case 'about':
+        return <About />;
+    }
+  };
+
+  return (
+    <div className="flex h-screen min-h-0 flex-col bg-slate-50">
+      <a
+        href="#settings-content"
+        className="sr-only z-50 rounded-md bg-white px-3 py-2 text-sm font-medium text-blue-700 shadow focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+      >
+        Skip settings navigation
+      </a>
+      <header className="shrink-0 border-b border-slate-200 bg-white">
+        <div className="flex min-h-16 items-center gap-3 px-4 md:px-6">
+          <button
+            type="button"
+            onClick={() => router.back()}
+            className="inline-flex min-h-10 items-center gap-2 rounded-lg px-2.5 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            Back
+          </button>
+          <div className="h-5 w-px bg-slate-200" aria-hidden="true" />
+          <div>
+            <h1 className="text-lg font-semibold text-slate-950">Settings</h1>
+            <p className="text-xs text-slate-500">Configure your live interview workspace</p>
+          </div>
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        <aside className="shrink-0 border-b border-slate-200 bg-white md:w-60 md:border-b-0 md:border-r">
+          <nav
+            className="flex gap-1 overflow-x-auto p-2 md:h-full md:flex-col md:overflow-y-auto md:p-3"
+            aria-label="Settings sections"
+          >
+            {SETTINGS_SECTIONS.map(section => {
+              const Icon = section.icon;
+              const active = activeSection === section.value;
+              return (
+                <button
+                  key={section.value}
+                  type="button"
+                  onClick={() => setActiveSection(section.value)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`group flex min-h-12 shrink-0 items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 md:w-full ${
+                    active
+                      ? 'bg-blue-50 text-blue-800'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-950'
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${active ? 'text-blue-700' : 'text-slate-400 group-hover:text-slate-600'}`}
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0">
+                    <span className="block whitespace-nowrap text-sm font-medium">{section.label}</span>
+                    <span className="hidden truncate text-xs text-slate-500 md:block">{section.description}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
+
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <main id="settings-content" key={activeSection} className="mx-auto w-full max-w-4xl p-4 pb-12 md:p-7 md:pb-16">
+            {renderSection()}
+          </main>
         </div>
       </div>
     </div>
   );
-};
+}

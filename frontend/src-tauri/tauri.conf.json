@@ -66,6 +66,8 @@
                         "updater:default",
                         "process:default",
                         "clipboard-manager:allow-read-text",
+                        "global-shortcut:allow-register",
+                        "global-shortcut:allow-unregister",
                         {
                             "identifier": "fs:scope",
                             "allow": [

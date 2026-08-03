@@ -10,9 +10,13 @@ import { useConfig } from '@/contexts/ConfigContext';
 
 interface SummaryModelSettingsProps {
   refetchTrigger?: number; // Change this to trigger refetch
+  section?: 'all' | 'recap' | 'model';
 }
 
-export function SummaryModelSettings({ refetchTrigger }: SummaryModelSettingsProps) {
+export function SummaryModelSettings({
+  refetchTrigger,
+  section = 'all',
+}: SummaryModelSettingsProps) {
   const [modelConfig, setModelConfig] = useState<ModelConfig>({
     provider: 'ollama',
     model: 'llama3.2:latest',
@@ -124,7 +128,14 @@ export function SummaryModelSettings({ refetchTrigger }: SummaryModelSettingsPro
 
   return (
     <div className='flex flex-col gap-4'>
-      <div className="bg-white rounded-lg border border-gray-200 p-6 shadow-sm">
+      {section !== 'model' && <>
+      <div>
+        <h2 className="text-xl font-semibold text-slate-950">After Interview</h2>
+        <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
+          Configure the recap Meetily prepares after a live interview ends.
+        </p>
+      </div>
+      <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm">
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-lg font-semibold text-gray-900 mb-2">Auto Summary</h3>
@@ -136,10 +147,27 @@ export function SummaryModelSettings({ refetchTrigger }: SummaryModelSettingsPro
 
       <SummaryLanguageSettings />
 
-      <div className="bg-white rounded-lg border border-gray-200 p-6 shadow-sm">
-        <h3 className="text-lg font-semibold mb-4">Summary Model Configuration</h3>
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h3 className="text-base font-semibold text-slate-900">Recap model</h3>
+        <p className="mt-1 text-sm text-slate-600">
+          Interview Recap uses the Default AI model configured in AI &amp; Prompts.
+        </p>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
+          <div>
+            <p className="text-sm font-medium text-slate-900">
+              {modelConfig.provider} / {modelConfig.model || 'No model selected'}
+            </p>
+            <p className="mt-0.5 text-xs text-slate-500">Change this model from AI &amp; Prompts.</p>
+          </div>
+          <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">Default AI model</span>
+        </div>
+      </div>
+      </>}
+
+      {section !== 'recap' && <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm">
+        <h3 className="text-base font-semibold text-slate-900">Default AI provider</h3>
         <p className="text-sm text-gray-600 mb-6">
-          The default model used to generate the Interview Recap, and for Ask/screenshot answers unless overridden in the Interview tab.
+          API credentials and the fallback model used by Interview Recap and Copilot features unless overridden below.
         </p>
 
         <ModelSettingsModal
@@ -148,7 +176,7 @@ export function SummaryModelSettings({ refetchTrigger }: SummaryModelSettingsPro
           onSave={handleSaveModelConfig}
           skipInitialFetch={true}
         />
-      </div>
+      </div>}
     </div>
   );
 }

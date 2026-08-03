@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { useSidebar } from './Sidebar/SidebarProvider';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@/components/ui/button';
@@ -107,15 +107,27 @@ interface ModelSettingsModalProps {
   onSave: (config: ModelConfig) => void;
   skipInitialFetch?: boolean; // Optional: skip fetching config from backend if parent manages it
   layout?: 'inline' | 'dialog';
+  showSaveButton?: boolean;
+  showHeader?: boolean;
+  title?: string;
+  modelLabel?: string;
 }
 
-export function ModelSettingsModal({
+export interface ModelSettingsModalHandle {
+  save: () => Promise<boolean>;
+}
+
+export const ModelSettingsModal = forwardRef<ModelSettingsModalHandle, ModelSettingsModalProps>(function ModelSettingsModal({
   modelConfig: propsModelConfig,
   setModelConfig: propsSetModelConfig,
   onSave,
   skipInitialFetch = false,
   layout = 'inline',
-}: ModelSettingsModalProps) {
+  showSaveButton = true,
+  showHeader = true,
+  title = 'Model Settings',
+  modelLabel = 'Summarization Model',
+}, ref) {
   // Use ConfigContext if available, fallback to props for backward compatibility
   const configContext = useConfig();
   const modelConfig = configContext?.modelConfig || propsModelConfig;
@@ -614,7 +626,7 @@ export function ModelSettingsModal({
     }
   }, [models, openRouterModels, builtinAiModels, openaiModels, claudeModels, groqModels, modelConfig.provider]);
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
     // For custom-openai provider, save the custom config first
     if (modelConfig.provider === 'custom-openai') {
       try {
@@ -630,7 +642,7 @@ export function ModelSettingsModal({
       } catch (err) {
         console.error('Failed to save custom OpenAI config:', err);
         toast.error('Failed to save custom OpenAI configuration');
-        return;
+        return false;
       }
     }
 
@@ -665,8 +677,16 @@ export function ModelSettingsModal({
       updateProviderApiKey(updatedConfig.provider, updatedConfig.apiKey);
     }
 
-    onSave(updatedConfig);
+    try {
+      await onSave(updatedConfig);
+      return true;
+    } catch (error) {
+      console.error('Failed to save model settings:', error);
+      return false;
+    }
   };
+
+  useImperativeHandle(ref, () => ({ save: handleSave }));
 
   // Test custom OpenAI connection
   const testCustomOpenAIConnection = async () => {
@@ -803,13 +823,13 @@ export function ModelSettingsModal({
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-4">
-        <h3 className="text-lg font-semibold">Model Settings</h3>
-      </div>
+      {showHeader && <div className="flex justify-between items-center mb-4">
+        <h3 className="text-lg font-semibold">{title}</h3>
+      </div>}
 
       <div className="space-y-4">
         <div>
-          <Label>Summarization Model</Label>
+          <Label>{modelLabel}</Label>
           <div className="flex space-x-2 mt-1">
             <Select
               value={modelConfig.provider}
@@ -1391,18 +1411,18 @@ export function ModelSettingsModal({
         </div>
       </div> */}
 
-      <div className="mt-6 flex justify-end">
+      {showSaveButton && <div className="mt-6 flex justify-end">
         <Button
           className={cn(
             'px-4 text-sm font-medium text-white rounded-md focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500',
             isDoneDisabled ? 'bg-gray-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700'
           )}
-          onClick={handleSave}
+          onClick={() => void handleSave()}
           disabled={isDoneDisabled}
         >
           Save
         </Button>
-      </div>
+      </div>}
     </div>
   );
-}
+});

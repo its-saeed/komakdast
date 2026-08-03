@@ -6,12 +6,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Input } from './ui/input';
 import { Label } from './ui/label';
 import { Button } from './ui/button';
-import { Code2, Pencil, Trash2, Plus, RotateCcw } from 'lucide-react';
+import { ChevronDown, Code2, Pencil, Trash2, Plus, RotateCcw, ScanSearch } from 'lucide-react';
 import { toast } from 'sonner';
 import Analytics from '@/lib/analytics';
-import { ModelConfig } from './ModelSettingsModal';
+import { ModelConfig, ModelSettingsModal, ModelSettingsModalHandle } from './ModelSettingsModal';
 import { ConfirmationModal } from './ConfirmationModel/confirmation-modal';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 
 const DEFAULT_SYSTEM_PROMPT =
   "You're in a Rust programming language interview, try to answer the questions with examples.";
@@ -301,6 +300,7 @@ interface ActiveRepoStatus {
 
 interface InterviewSettingsProps {
   summaryModelConfig?: ModelConfig;
+  section?: 'all' | 'copilot' | 'ai';
 }
 
 type PromptKind = 'extraction' | 'answer';
@@ -339,35 +339,33 @@ interface PromptTemplateEditorProps {
   disabled: boolean;
 }
 
-function PromptTemplateEditor({
-  defaults,
-  extractionPrompt,
-  answerPrompt,
-  onExtractionPromptChange,
-  onAnswerPromptChange,
-  disabled,
-}: PromptTemplateEditorProps) {
-  const [activeTab, setActiveTab] = useState<PromptKind>('extraction');
+interface PromptEditorCardProps {
+  kind: PromptKind;
+  defaults: InterviewPromptDefaultsDto;
+  override: string | null;
+  onChange: (value: string | null) => void;
+  disabled: boolean;
+}
+
+function PromptEditorCard({ kind, defaults, override, onChange, disabled }: PromptEditorCardProps) {
   const [showPreview, setShowPreview] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const isExtraction = activeTab === 'extraction';
-  const override = isExtraction ? extractionPrompt : answerPrompt;
+  const isExtraction = kind === 'extraction';
   const defaultPrompt = isExtraction ? defaults.extraction_prompt : defaults.answer_prompt;
   const value = override ?? defaultPrompt;
-  const setValue = isExtraction ? onExtractionPromptChange : onAnswerPromptChange;
   const availablePlaceholders = defaults.placeholders.filter(placeholder => (
     isExtraction
       ? !['{{question}}', '{{repository_context}}'].includes(placeholder)
       : placeholder !== '{{pending_questions}}'
   ));
   const unknownPlaceholders = unknownPromptPlaceholders(value, defaults.placeholders);
+  const Icon = isExtraction ? ScanSearch : Code2;
 
   const insertPlaceholder = (placeholder: string) => {
     const textarea = textareaRef.current;
     const selectionStart = textarea?.selectionStart ?? value.length;
     const selectionEnd = textarea?.selectionEnd ?? value.length;
-    const next = `${value.slice(0, selectionStart)}${placeholder}${value.slice(selectionEnd)}`;
-    setValue(next);
+    onChange(`${value.slice(0, selectionStart)}${placeholder}${value.slice(selectionEnd)}`);
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
       const cursor = selectionStart + placeholder.length;
@@ -376,115 +374,124 @@ function PromptTemplateEditor({
   };
 
   return (
-    <details className="group overflow-hidden rounded-xl border border-slate-200 bg-white">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-4 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500">
-        <div className="flex items-start gap-3">
-          <div className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-700">
-            <Code2 className="h-4 w-4" aria-hidden="true" />
+    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+      <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-5 py-4">
+        <div className="flex min-w-0 items-start gap-3">
+          <div className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-700">
+            <Icon className="h-4 w-4" aria-hidden="true" />
           </div>
           <div>
-            <div className="text-sm font-semibold text-slate-900">Advanced prompt templates</div>
-            <p className="mt-0.5 text-xs leading-5 text-slate-500">
-              Customize question detection and answer style. Meetily keeps response formatting protected.
+            <h3 className="text-base font-semibold text-slate-900">
+              {isExtraction ? 'Question detection instructions' : 'Answer instructions'}
+            </h3>
+            <p className="mt-1 text-sm leading-5 text-slate-500">
+              {isExtraction
+                ? 'Tell Meetily how to identify complete questions without losing surrounding context.'
+                : 'Tell Meetily how to reason, structure responses, explain algorithms, and write code on your behalf.'}
             </p>
           </div>
         </div>
-        <span className="text-xs font-medium text-slate-500 group-open:hidden">Customize</span>
-        <span className="hidden text-xs font-medium text-slate-500 group-open:inline">Close</span>
-      </summary>
-
-      <div className="border-t border-slate-200 p-4">
-        <Tabs value={activeTab} onValueChange={value => { setActiveTab(value as PromptKind); setShowPreview(false); }}>
-          <TabsList className="grid h-9 w-full max-w-md grid-cols-2">
-            <TabsTrigger value="extraction" className="text-xs">Question extraction</TabsTrigger>
-            <TabsTrigger value="answer" className="text-xs">Answer generation</TabsTrigger>
-          </TabsList>
-
-          {(['extraction', 'answer'] as const).map(kind => (
-            <TabsContent key={kind} value={kind} className="mt-4 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <Label htmlFor={`interview-${kind}-prompt`} className="text-sm font-medium text-slate-800">
-                    {kind === 'extraction' ? 'Extraction instructions' : 'Answer instructions'}
-                  </Label>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    {kind === 'extraction'
-                      ? 'Used by Extract and the single-call Extract & answer action.'
-                      : 'Used by Answer, Ask again, screenshots, and Extract & answer.'}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-8 gap-1.5 text-xs"
-                  onClick={() => setValue(null)}
-                  disabled={disabled || override === null}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Reset
-                </Button>
-              </div>
-
-              <Textarea
-                ref={textareaRef}
-                id={`interview-${kind}-prompt`}
-                value={value}
-                onChange={event => setValue(event.target.value)}
-                rows={9}
-                spellCheck={false}
-                disabled={disabled}
-                className="resize-y bg-slate-950 font-mono text-xs leading-5 text-slate-100 placeholder:text-slate-500"
-              />
-
-              <div>
-                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                  Insert variable
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {availablePlaceholders.map(placeholder => (
-                    <button
-                      key={placeholder}
-                      type="button"
-                      onClick={() => insertPlaceholder(placeholder)}
-                      disabled={disabled}
-                      className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-600 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50"
-                    >
-                      {placeholder}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {unknownPlaceholders.length > 0 && (
-                <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                  Unknown or incomplete placeholder: {unknownPlaceholders.join(', ')}
-                </p>
-              )}
-
-              <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
-                <p className="text-xs text-slate-500">
-                  {override === null ? 'Using Meetily default' : 'Custom override'}
-                </p>
-                <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setShowPreview(value => !value)}>
-                  {showPreview ? 'Hide preview' : 'Preview with sample data'}
-                </Button>
-              </div>
-
-              {showPreview && (
-                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-100 p-3 text-xs leading-5 text-slate-700">
-                  {renderPromptPreview(value)}
-                </pre>
-              )}
-            </TabsContent>
-          ))}
-        </Tabs>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-8 shrink-0 gap-1.5 text-xs"
+          onClick={() => onChange(null)}
+          disabled={disabled || override === null}
+        >
+          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+          Reset
+        </Button>
       </div>
-    </details>
+
+      <div className="space-y-4 p-5">
+        <Textarea
+          ref={textareaRef}
+          id={`interview-${kind}-prompt`}
+          aria-label={isExtraction ? 'Question detection instructions' : 'Answer instructions'}
+          value={value}
+          onChange={event => onChange(event.target.value)}
+          rows={isExtraction ? 7 : 12}
+          spellCheck={false}
+          disabled={disabled}
+          className="resize-y bg-slate-950 font-mono text-xs leading-5 text-slate-100 placeholder:text-slate-500"
+        />
+
+        <div>
+          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Insert variable</p>
+          <div className="flex flex-wrap gap-1.5">
+            {availablePlaceholders.map(placeholder => (
+              <button
+                key={placeholder}
+                type="button"
+                onClick={() => insertPlaceholder(placeholder)}
+                disabled={disabled}
+                className="cursor-pointer rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-600 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {placeholder}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {unknownPlaceholders.length > 0 && (
+          <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            Unknown or incomplete placeholder: {unknownPlaceholders.join(', ')}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+          <p className="text-xs text-slate-500">
+            {override === null ? 'Using Meetily default' : 'Custom instructions'}
+          </p>
+          <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setShowPreview(current => !current)}>
+            {showPreview ? 'Hide preview' : 'Preview with sample data'}
+          </Button>
+        </div>
+
+        {showPreview && (
+          <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-100 p-3 text-xs leading-5 text-slate-700">
+            {renderPromptPreview(value)}
+          </pre>
+        )}
+      </div>
+    </section>
   );
 }
 
-export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }: InterviewSettingsProps) {
+function PromptTemplateEditor({
+  defaults,
+  extractionPrompt,
+  answerPrompt,
+  onExtractionPromptChange,
+  onAnswerPromptChange,
+  disabled,
+}: PromptTemplateEditorProps) {
+  return (
+    <div className="space-y-5">
+      <PromptEditorCard
+        kind="answer"
+        defaults={defaults}
+        override={answerPrompt}
+        onChange={onAnswerPromptChange}
+        disabled={disabled}
+      />
+      <PromptEditorCard
+        kind="extraction"
+        defaults={defaults}
+        override={extractionPrompt}
+        onChange={onExtractionPromptChange}
+        disabled={disabled}
+      />
+    </div>
+  );
+}
+
+export function InterviewSettings({
+  summaryModelConfig: summaryModelConfigProp,
+  section = 'all',
+}: InterviewSettingsProps) {
+  const modelSettingsRef = useRef<ModelSettingsModalHandle>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState(DEFAULT_SYSTEM_PROMPT);
@@ -506,6 +513,21 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
   const [forgetting, setForgetting] = useState(false);
   const [fetchedSummaryModelConfig, setFetchedSummaryModelConfig] = useState<ModelConfig | null>(null);
   const summaryModelConfig = summaryModelConfigProp ?? fetchedSummaryModelConfig ?? undefined;
+  const showCopilotSettings = section !== 'ai';
+  const showAiSettings = section !== 'copilot';
+
+  const saveDefaultModelConfig = async (config: ModelConfig) => {
+    await invoke('api_save_model_config', {
+      provider: config.provider,
+      model: config.model,
+      whisperModel: config.whisperModel,
+      apiKey: config.apiKey,
+      ollamaEndpoint: config.ollamaEndpoint,
+    });
+    setFetchedSummaryModelConfig(config);
+    const { emit } = await import('@tauri-apps/api/event');
+    await emit('model-config-updated', config);
+  };
 
   // Only self-fetch the summary model config (for the read-only display line) when the
   // caller didn't already provide one as a prop.
@@ -603,6 +625,13 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
     // whatever the (possibly stale) local checkbox state claims.
     const effectiveClipboardWatchEnabled = clipboardWatchEnabled && cbmInstalled === true;
     try {
+      if (showAiSettings && modelSettingsRef.current) {
+        const modelSaved = await modelSettingsRef.current.save();
+        if (!modelSaved) {
+          toast.error('Failed to save the default AI model');
+          return;
+        }
+      }
       await invoke('api_save_interview_settings', {
         systemPrompt: systemPrompt.trim() || null,
         useSummaryModel,
@@ -621,7 +650,7 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
       window.dispatchEvent(new CustomEvent('interview-clipboard-watch-changed', {
         detail: { enabled: effectiveClipboardWatchEnabled },
       }));
-      toast.success('Interview settings saved');
+      toast.success(showAiSettings ? 'AI and prompt settings saved' : 'Copilot settings saved');
       await Analytics.track('interview_settings_saved', {
         use_summary_model: useSummaryModel.toString(),
         provider: useSummaryModel ? 'summary' : provider,
@@ -653,20 +682,56 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
   return (
     <div className="space-y-6">
       <div>
-        <h3 className="text-lg font-semibold mb-4">Interview Mode Settings</h3>
-        <p className="text-sm text-gray-600 mb-6">
-          Configure how the "Ask" feature in interview mode answers questions found in your transcript.
+        <h2 className="text-xl font-semibold text-slate-950">
+          {section === 'copilot' ? 'Copilot' : section === 'ai' ? 'AI & Prompts' : 'Interview Mode Settings'}
+        </h2>
+        <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
+          {section === 'copilot'
+            ? 'Configure the roles and context sources available during a live interview.'
+            : section === 'ai'
+              ? 'Choose the models and instructions Meetily uses to detect questions and prepare answers.'
+              : 'Configure how the Ask feature answers questions found in your transcript.'}
         </p>
       </div>
 
-      <div className="space-y-2">
+      {showCopilotSettings && <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <Label className="block text-sm font-medium text-gray-700">Roles</Label>
         <p className="text-xs text-gray-500">
           Named personas you pick from when starting a new interview — each sets the domain/persona
           for the AI's answers (e.g. "Backend Rust", "System Design").
         </p>
         <InterviewRolesManager />
-      </div>
+      </div>}
+
+      {showAiSettings && <>
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="mb-5">
+          <h3 className="text-base font-semibold text-slate-900">Default AI model</h3>
+          <p className="mt-1 text-sm leading-5 text-slate-500">
+            Used for Copilot answers, question detection, and Interview Recap unless you add an advanced override.
+          </p>
+        </div>
+        {summaryModelConfig ? (
+          <ModelSettingsModal
+            ref={modelSettingsRef}
+            modelConfig={summaryModelConfig}
+            setModelConfig={nextConfig => {
+              setFetchedSummaryModelConfig(current => (
+                typeof nextConfig === 'function'
+                  ? nextConfig(current ?? summaryModelConfig)
+                  : nextConfig
+              ));
+            }}
+            onSave={saveDefaultModelConfig}
+            skipInitialFetch
+            showHeader={false}
+            showSaveButton={false}
+            modelLabel="Provider and model"
+          />
+        ) : (
+          <div className="h-24 animate-pulse rounded-lg bg-slate-100" />
+        )}
+      </section>
 
       {promptDefaults && (
         <PromptTemplateEditor
@@ -679,162 +744,96 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
         />
       )}
 
-      <div className="space-y-2">
-        <Label className="block text-sm font-medium text-gray-700">Ask Answer Model</Label>
-        <p className="text-xs text-gray-500">
-          The model used when you click the Ask button to answer a question from your transcript.
-        </p>
-        <div className="flex items-center justify-between p-4 border rounded-lg">
-          <div className="flex-1">
-            <div className="font-medium">Use the same model as meeting summaries</div>
-            <div className="text-sm text-gray-600">
-              {summaryModelConfig
-                ? `Currently using: ${summaryModelConfig.provider} / ${summaryModelConfig.model}`
-                : 'Reuses whatever provider/model is configured in the Ai Summary tab'}
-            </div>
-          </div>
-          <Switch
-            checked={useSummaryModel}
-            onCheckedChange={setUseSummaryModel}
-            disabled={saving}
-          />
-        </div>
-      </div>
-
-      {!useSummaryModel && (
-        <div className="space-y-4 p-4 border rounded-lg bg-gray-50">
+      <details className="group overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500">
           <div>
-            <Label className="block text-sm font-medium text-gray-700 mb-1">Provider</Label>
-            <Select value={provider} onValueChange={setProvider}>
-              <SelectTrigger className="focus:ring-1 focus:ring-blue-500 focus:border-blue-500">
-                <SelectValue placeholder="Select provider" />
-              </SelectTrigger>
-              <SelectContent>
-                {INTERVIEW_PROVIDERS.map((p) => (
-                  <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <h3 className="text-base font-semibold text-slate-900">Advanced model routing</h3>
+            <p className="mt-1 text-sm text-slate-500">Use separate models only when a workflow needs different speed or capabilities.</p>
           </div>
+          <ChevronDown className="h-4 w-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true" />
+        </summary>
 
-          {provider !== 'builtin-ai' && (
-            <div>
-              <Label className="block text-sm font-medium text-gray-700 mb-1">Model</Label>
-              <Input
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder={MODEL_PLACEHOLDER[provider] || 'model name'}
-              />
+        <div className="space-y-5 border-t border-slate-200 p-5">
+          <div className="space-y-3 rounded-lg border border-slate-200 p-4">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <Label htmlFor="use-default-copilot-model" className="font-medium text-slate-900">Use the default model for Copilot</Label>
+                <p className="mt-1 text-sm text-slate-500">Applies to answers and Ask again.</p>
+              </div>
+              <Switch id="use-default-copilot-model" checked={useSummaryModel} onCheckedChange={setUseSummaryModel} disabled={saving} />
             </div>
-          )}
-
-          <p className="text-xs text-gray-500">
-            Uses the API key/endpoint already configured for this provider in the Ai Summary tab.
-          </p>
-        </div>
-      )}
-
-      <div className="flex items-center justify-between p-4 border rounded-lg">
-        <div className="flex-1">
-          <div className="font-medium">Use the same model for screenshot question extraction</div>
-          <div className="text-sm text-gray-600">
-            Only OpenAI and Claude can read screenshots. Turn this off to use one of them just for
-            reading screenshots, while answers still use your regular interview model above.
-          </div>
-        </div>
-        <Switch
-          checked={visionUseInterviewModel}
-          onCheckedChange={setVisionUseInterviewModel}
-          disabled={saving}
-        />
-      </div>
-
-      {!visionUseInterviewModel && (
-        <div className="space-y-4 p-4 border rounded-lg bg-gray-50">
-          <div>
-            <Label className="block text-sm font-medium text-gray-700 mb-1">Vision Provider</Label>
-            <Select value={visionProvider} onValueChange={setVisionProvider}>
-              <SelectTrigger className="focus:ring-1 focus:ring-blue-500 focus:border-blue-500">
-                <SelectValue placeholder="Select provider" />
-              </SelectTrigger>
-              <SelectContent>
-                {VISION_PROVIDERS.map((p) => (
-                  <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {!useSummaryModel && (
+              <div className="grid gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2">
+                <div>
+                  <Label className="mb-1 block text-sm">Provider</Label>
+                  <Select value={provider} onValueChange={setProvider}>
+                    <SelectTrigger><SelectValue placeholder="Select provider" /></SelectTrigger>
+                    <SelectContent>{INTERVIEW_PROVIDERS.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                {provider !== 'builtin-ai' && <div>
+                  <Label className="mb-1 block text-sm">Model</Label>
+                  <Input value={model} onChange={event => setModel(event.target.value)} placeholder={MODEL_PLACEHOLDER[provider] || 'model name'} />
+                </div>}
+              </div>
+            )}
           </div>
 
-          <div>
-            <Label className="block text-sm font-medium text-gray-700 mb-1">Vision Model</Label>
-            <Input
-              value={visionModel}
-              onChange={(e) => setVisionModel(e.target.value)}
-              placeholder={MODEL_PLACEHOLDER[visionProvider] || 'model name'}
-            />
-          </div>
-
-          <p className="text-xs text-gray-500">
-            Uses the API key already configured for this provider in the Ai Summary tab.
-          </p>
-        </div>
-      )}
-
-      <div className="space-y-2">
-        <Label className="block text-sm font-medium text-gray-700">Question Extraction Model</Label>
-        <p className="text-xs text-gray-500">
-          The model used when you click "Extract Questions" to find and group questions from your transcript.
-        </p>
-        <div className="flex items-center justify-between p-4 border rounded-lg">
-          <div className="flex-1">
-            <div className="font-medium">Use the same model as Ask Answer</div>
-            <div className="text-sm text-gray-600">
-              Turn this off to use a different (e.g. more reliable or faster) model just for
-              extraction, while answers still use your regular interview model above.
+          <div className="space-y-3 rounded-lg border border-slate-200 p-4">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <Label htmlFor="use-copilot-extraction-model" className="font-medium text-slate-900">Use the Copilot model for question detection</Label>
+                <p className="mt-1 text-sm text-slate-500">Recommended for Extract and Extract & Answer.</p>
+              </div>
+              <Switch id="use-copilot-extraction-model" checked={extractionUseInterviewModel} onCheckedChange={setExtractionUseInterviewModel} disabled={saving} />
             </div>
-          </div>
-          <Switch
-            checked={extractionUseInterviewModel}
-            onCheckedChange={setExtractionUseInterviewModel}
-            disabled={saving}
-          />
-        </div>
-      </div>
-
-      {!extractionUseInterviewModel && (
-        <div className="space-y-4 p-4 border rounded-lg bg-gray-50">
-          <div>
-            <Label className="block text-sm font-medium text-gray-700 mb-1">Extraction Provider</Label>
-            <Select value={extractionProvider} onValueChange={setExtractionProvider}>
-              <SelectTrigger className="focus:ring-1 focus:ring-blue-500 focus:border-blue-500">
-                <SelectValue placeholder="Select provider" />
-              </SelectTrigger>
-              <SelectContent>
-                {INTERVIEW_PROVIDERS.map((p) => (
-                  <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {!extractionUseInterviewModel && (
+              <div className="grid gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2">
+                <div>
+                  <Label className="mb-1 block text-sm">Provider</Label>
+                  <Select value={extractionProvider} onValueChange={setExtractionProvider}>
+                    <SelectTrigger><SelectValue placeholder="Select provider" /></SelectTrigger>
+                    <SelectContent>{INTERVIEW_PROVIDERS.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                {extractionProvider !== 'builtin-ai' && <div>
+                  <Label className="mb-1 block text-sm">Model</Label>
+                  <Input value={extractionModel} onChange={event => setExtractionModel(event.target.value)} placeholder={MODEL_PLACEHOLDER[extractionProvider] || 'model name'} />
+                </div>}
+              </div>
+            )}
           </div>
 
-          {extractionProvider !== 'builtin-ai' && (
-            <div>
-              <Label className="block text-sm font-medium text-gray-700 mb-1">Extraction Model</Label>
-              <Input
-                value={extractionModel}
-                onChange={(e) => setExtractionModel(e.target.value)}
-                placeholder={MODEL_PLACEHOLDER[extractionProvider] || 'model name'}
-              />
+          <div className="space-y-3 rounded-lg border border-slate-200 p-4">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <Label htmlFor="use-copilot-vision-model" className="font-medium text-slate-900">Use the Copilot model for images</Label>
+                <p className="mt-1 text-sm text-slate-500">Override this only when the Copilot model cannot read screenshots.</p>
+              </div>
+              <Switch id="use-copilot-vision-model" checked={visionUseInterviewModel} onCheckedChange={setVisionUseInterviewModel} disabled={saving} />
             </div>
-          )}
-
-          <p className="text-xs text-gray-500">
-            Uses the API key/endpoint already configured for this provider in the Ai Summary tab.
-          </p>
+            {!visionUseInterviewModel && (
+              <div className="grid gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2">
+                <div>
+                  <Label className="mb-1 block text-sm">Vision provider</Label>
+                  <Select value={visionProvider} onValueChange={setVisionProvider}>
+                    <SelectTrigger><SelectValue placeholder="Select provider" /></SelectTrigger>
+                    <SelectContent>{VISION_PROVIDERS.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="mb-1 block text-sm">Vision model</Label>
+                  <Input value={visionModel} onChange={event => setVisionModel(event.target.value)} placeholder={MODEL_PLACEHOLDER[visionProvider] || 'model name'} />
+                </div>
+              </div>
+            )}
+          </div>
         </div>
-      )}
+      </details>
+      </>}
 
-      <div className="flex items-center justify-between p-4 border rounded-lg">
+      {showCopilotSettings && <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="flex items-center justify-between gap-4">
         <div className="flex-1">
           <div className="font-medium">Watch clipboard for GitHub repos</div>
           <div className="text-sm text-gray-600">
@@ -864,7 +863,7 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
       </div>
 
       {activeRepo && (
-        <div className="flex items-center justify-between p-4 border rounded-lg bg-gray-50">
+        <div className="flex items-center justify-between rounded-lg border bg-slate-50 p-4">
           <div className="flex-1 min-w-0">
             <div className="font-medium">Currently indexed repo</div>
             <div className="text-sm text-gray-600 truncate">
@@ -876,10 +875,20 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
           </Button>
         </div>
       )}
+      </div>}
 
-      <Button onClick={handleSave} disabled={saving}>
-        {saving ? 'Saving...' : 'Save'}
-      </Button>
+      {showAiSettings ? (
+        <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white/95 px-5 py-4 shadow-lg backdrop-blur">
+          <p className="text-sm text-slate-500">Model, prompt, and routing changes are saved together.</p>
+          <Button onClick={handleSave} disabled={saving || !summaryModelConfig} className="min-w-32">
+            {saving ? 'Saving...' : 'Save changes'}
+          </Button>
+        </div>
+      ) : (
+        <Button onClick={handleSave} disabled={saving}>
+          {saving ? 'Saving...' : 'Save changes'}
+        </Button>
+      )}
     </div>
   );
 }
