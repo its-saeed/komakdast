@@ -147,7 +147,6 @@ impl SettingsRepository {
                 .fetch_optional(pool)
                 .await?;
         Ok(setting)
-
     }
 
     pub async fn save_transcript_config(
@@ -198,7 +197,9 @@ impl SettingsRepository {
             ON CONFLICT(id) DO UPDATE SET
                 "{}" = $1
             "#,
-            api_key_column, crate::config::DEFAULT_PARAKEET_MODEL, api_key_column
+            api_key_column,
+            crate::config::DEFAULT_PARAKEET_MODEL,
+            api_key_column
         );
         sqlx::query(&query).bind(api_key).execute(pool).await?;
 
@@ -285,7 +286,7 @@ impl SettingsRepository {
             FROM settings
             WHERE id = '1'
             LIMIT 1
-            "#
+            "#,
         )
         .fetch_optional(pool)
         .await?;
@@ -296,10 +297,11 @@ impl SettingsRepository {
 
                 if let Some(json) = config_json {
                     // Parse JSON into CustomOpenAIConfig
-                    let config: CustomOpenAIConfig = serde_json::from_str(&json)
-                        .map_err(|e| sqlx::Error::Protocol(
-                            format!("Invalid JSON in customOpenAIConfig: {}", e).into()
-                        ))?;
+                    let config: CustomOpenAIConfig = serde_json::from_str(&json).map_err(|e| {
+                        sqlx::Error::Protocol(
+                            format!("Invalid JSON in customOpenAIConfig: {}", e).into(),
+                        )
+                    })?;
 
                     Ok(Some(config))
                 } else {
@@ -324,10 +326,9 @@ impl SettingsRepository {
         config: &CustomOpenAIConfig,
     ) -> std::result::Result<(), sqlx::Error> {
         // Serialize config to JSON
-        let config_json = serde_json::to_string(config)
-            .map_err(|e| sqlx::Error::Protocol(
-                format!("Failed to serialize config to JSON: {}", e).into()
-            ))?;
+        let config_json = serde_json::to_string(config).map_err(|e| {
+            sqlx::Error::Protocol(format!("Failed to serialize config to JSON: {}", e).into())
+        })?;
 
         // Upsert into settings table
         sqlx::query(
@@ -358,7 +359,7 @@ impl SettingsRepository {
             SELECT interviewSystemPrompt, interviewUseSummaryModel, interviewProvider, interviewModel,
                    interviewVisionUseInterviewModel, interviewVisionProvider, interviewVisionModel,
                    interviewExtractionUseInterviewModel, interviewExtractionProvider, interviewExtractionModel,
-                   interviewClipboardWatchEnabled
+                   interviewClipboardWatchEnabled, interviewExtractionPrompt, interviewAnswerPrompt
             FROM settings
             WHERE id = '1'
             LIMIT 1
@@ -380,6 +381,8 @@ impl SettingsRepository {
                 extraction_provider: record.get("interviewExtractionProvider"),
                 extraction_model: record.get("interviewExtractionModel"),
                 clipboard_watch_enabled: record.get("interviewClipboardWatchEnabled"),
+                extraction_prompt: record.get("interviewExtractionPrompt"),
+                answer_prompt: record.get("interviewAnswerPrompt"),
             }),
             None => Ok(InterviewSettings::default()),
         }
@@ -400,11 +403,13 @@ impl SettingsRepository {
         extraction_provider: Option<&str>,
         extraction_model: Option<&str>,
         clipboard_watch_enabled: bool,
+        extraction_prompt: Option<&str>,
+        answer_prompt: Option<&str>,
     ) -> std::result::Result<(), sqlx::Error> {
         sqlx::query(
             r#"
-            INSERT INTO settings (id, provider, model, whisperModel, interviewSystemPrompt, interviewUseSummaryModel, interviewProvider, interviewModel, interviewVisionUseInterviewModel, interviewVisionProvider, interviewVisionModel, interviewExtractionUseInterviewModel, interviewExtractionProvider, interviewExtractionModel, interviewClipboardWatchEnabled)
-            VALUES ('1', 'openai', 'gpt-4o', 'large-v3', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            INSERT INTO settings (id, provider, model, whisperModel, interviewSystemPrompt, interviewUseSummaryModel, interviewProvider, interviewModel, interviewVisionUseInterviewModel, interviewVisionProvider, interviewVisionModel, interviewExtractionUseInterviewModel, interviewExtractionProvider, interviewExtractionModel, interviewClipboardWatchEnabled, interviewExtractionPrompt, interviewAnswerPrompt)
+            VALUES ('1', 'openai', 'gpt-4o', 'large-v3', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             ON CONFLICT(id) DO UPDATE SET
                 interviewSystemPrompt = excluded.interviewSystemPrompt,
                 interviewUseSummaryModel = excluded.interviewUseSummaryModel,
@@ -416,7 +421,9 @@ impl SettingsRepository {
                 interviewExtractionUseInterviewModel = excluded.interviewExtractionUseInterviewModel,
                 interviewExtractionProvider = excluded.interviewExtractionProvider,
                 interviewExtractionModel = excluded.interviewExtractionModel,
-                interviewClipboardWatchEnabled = excluded.interviewClipboardWatchEnabled
+                interviewClipboardWatchEnabled = excluded.interviewClipboardWatchEnabled,
+                interviewExtractionPrompt = excluded.interviewExtractionPrompt,
+                interviewAnswerPrompt = excluded.interviewAnswerPrompt
             "#,
         )
         .bind(system_prompt)
@@ -430,6 +437,8 @@ impl SettingsRepository {
         .bind(extraction_provider)
         .bind(extraction_model)
         .bind(clipboard_watch_enabled)
+        .bind(extraction_prompt)
+        .bind(answer_prompt)
         .execute(pool)
         .await?;
 
@@ -454,6 +463,10 @@ pub struct InterviewSettings {
     pub extraction_model: Option<String>,
     #[serde(default)]
     pub clipboard_watch_enabled: bool,
+    #[serde(default)]
+    pub extraction_prompt: Option<String>,
+    #[serde(default)]
+    pub answer_prompt: Option<String>,
 }
 
 impl Default for InterviewSettings {
@@ -470,6 +483,8 @@ impl Default for InterviewSettings {
             extraction_provider: None,
             extraction_model: None,
             clipboard_watch_enabled: false,
+            extraction_prompt: None,
+            answer_prompt: None,
         }
     }
 }

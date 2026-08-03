@@ -9,13 +9,15 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::database::repositories::setting::SettingsRepository;
 use crate::repo_index::query::fetch_repo_context;
 use crate::state::AppState;
-use crate::summary::llm_client::generate_summary;
-use crate::summary::llm_config::{resolve_extraction_llm_config, resolve_interview_llm_config, resolve_vision_llm_config};
+use crate::summary::llm_client::{generate_summary, generate_summary_streaming};
+use crate::summary::llm_config::{
+    resolve_extraction_llm_config, resolve_interview_llm_config, resolve_vision_llm_config,
+};
 use crate::summary::processor::clean_llm_markdown_output;
 use crate::summary::vision_client::extract_question_from_image;
 
@@ -36,7 +38,7 @@ const ASK_JSON_INSTRUCTIONS: &str = r#"You are given a transcript excerpt from a
 /// Fixed instruction for answering a single, already-known question directly (used by
 /// screenshot extraction, where the question was already read from the image) — plain
 /// text response, no JSON, since there's no "find the question" step to verify.
-const ASK_SPECIFIC_QUESTION_INSTRUCTIONS: &str = "Answer the specific question given below concisely and helpfully, using the persona/context above if provided. Use the transcript excerpt as optional supporting context only if relevant - the question itself is authoritative. Respond in plain text with just the answer: no JSON, no markdown code fences, no restating the question.";
+const ASK_SPECIFIC_QUESTION_INSTRUCTIONS: &str = "Answer the specific question given below concisely and helpfully, using the persona/context above if provided. Use the transcript excerpt as optional supporting context only if relevant - the question itself is authoritative. Respond with just the answer in Markdown: no JSON and no restating the question. Fenced code blocks and a Mermaid block are allowed when the answer guidelines call for them; never wrap the entire response in one code fence.";
 
 /// System prompt for the rolling-summary compression step used on long interviews (see
 /// `summarize_transcript_chunk`). Plain text response, no JSON.
@@ -52,10 +54,141 @@ const ROLLING_SUMMARY_SYSTEM_PROMPT: &str = "You are compressing a running inter
 /// natural pause separates two related follow-ups, which is common in real speech.
 const EXTRACT_QUESTIONS_JSON_INSTRUCTIONS: &str = r#"You are given the interviewer's transcript since the candidate last requested extraction - potentially several minutes of it, one line per speech segment, each prefixed with its timestamp in [mm:ss] format (time since the interview started). Using the interview persona/context given above, find every distinct GROUP of question(s) the interviewer asked in this window: technical questions, behavioral questions, requests to explain/design/code something, and follow-ups on the candidate's background all count, even if casually phrased. Timestamps are your PRIMARY signal for grouping, not wording: if consecutive lines are only a few seconds apart (roughly under 10 seconds) and on the same general topic, combine them into ONE item by default - do this even when each line is its own grammatically-complete sentence and there is no "and"/"also"/other linking word joining them, since real speech often asks connected follow-ups as separate short sentences with brief pauses, not one run-on sentence. For example, three separate lines like "[00:03] How would you design a rate limiter?", "[00:09] What trade-offs would you consider?", "[00:15] How would you test it?" are three parts of ONE connected line of questioning (same topic, only a few seconds apart each) and MUST be returned as a SINGLE combined item, never as three. Only start a new item when the topic clearly changes, or there is a large time gap (tens of seconds or more) with unrelated conversation in between. For each item, write out the COMPLETE combined question text, preserving every part and the interviewer's technical wording (you may smooth out disfluencies and transcription noise, and drop the timestamps themselves from the output text). Ignore statements, acknowledgements, filler, small talk, and pure logistics (e.g. "can you hear me?", "let's take a break"). You may also be given a list of PENDING questions already detected but not yet answered - do not re-report one of those unless this window adds new related content to it. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"questions": [{"text": "<complete combined question text>"}]}. If nothing was asked, respond exactly with: {"questions": []}"#;
 
+/// Single-request counterpart to extraction followed by answering. The model reconstructs
+/// the newest complete question group and answers that exact group in the same JSON response.
+const EXTRACT_AND_ANSWER_JSON_INSTRUCTIONS: &str = r#"You are given the interviewer's transcript since the candidate last requested extraction, one line per speech segment, each prefixed with its timestamp in [mm:ss] format. Find the NEWEST distinct group of related question parts and answer it. Timestamps are your PRIMARY grouping signal: consecutive questions only a few seconds apart (roughly under 10 seconds) on the same topic are ONE compound question, even if each line is grammatically complete. Preserve every part and the interviewer's technical wording in the reconstructed question, while smoothing disfluencies and dropping timestamps. If the window contains multiple unrelated question groups, choose only the newest group. Ignore statements, acknowledgements, filler, small talk, and logistics. PENDING questions may be supplied as context; if the newest transcript extends one, reconstruct the full combined question before answering. Answer concisely and helpfully using the persona, session, transcript, and repository context when relevant. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"question": "<complete newest question>", "answer": "<answer>"}. If no question is present, respond exactly with: {"question": null, "answer": null}"#;
+
+pub const DEFAULT_EXTRACTION_PROMPT_TEMPLATE: &str = r#"Act as an interview question detector for this role:
+{{role}}
+
+Use this interview context when it helps disambiguate terminology:
+{{interview_context}}
+
+Prioritize complete, actionable questions. Preserve related follow-up clauses as one compound question and avoid extracting conversational filler."#;
+
+pub const DEFAULT_ANSWER_PROMPT_TEMPLATE: &str = r#"Act as a calm, concise interview copilot for this role:
+{{role}}
+
+Interview context:
+{{interview_context}}
+
+Lead with a 1-2 sentence direct approach so the candidate can start speaking immediately.
+
+For coding questions, present the answer in this interview-ready order:
+1. Approach and only the assumptions needed to resolve missing constraints.
+2. The algorithm and the invariant or reason it is correct.
+3. Idiomatic, runnable code in the requested language, or the role's likely language when none is specified. Comment important decisions and invariants, not obvious syntax. Prefer the best practical CPU and memory complexity without sacrificing clarity.
+4. Time and space complexity.
+5. Important edge cases and one small walkthrough or test.
+6. The most relevant alternative and its trade-off, when one exists.
+
+When control or data flow has at least three meaningful stages and a diagram would materially improve understanding, include one Mermaid `flowchart TD` block before the implementation. Keep it under eight nodes with short labels and do not duplicate the prose. Omit the diagram for straightforward loops, lookups, two-pointer scans, and other simple flows.
+
+For non-coding questions, lead with the direct answer, then the strongest supporting points and practical trade-offs. Stay concise enough to scan during a live interview."#;
+
+pub const PROMPT_PLACEHOLDERS: &[&str] = &[
+    "{{role}}",
+    "{{interview_context}}",
+    "{{transcript}}",
+    "{{pending_questions}}",
+    "{{question}}",
+    "{{repository_context}}",
+];
+
+const MAX_PROMPT_TEMPLATE_CHARS: usize = 12_000;
+
+struct PromptTemplateValues<'a> {
+    role: Option<&'a str>,
+    interview_context: Option<&'a str>,
+    transcript: Option<&'a str>,
+    pending_questions: Option<&'a str>,
+    question: Option<&'a str>,
+    repository_context: Option<&'a str>,
+}
+
+fn prompt_value(value: Option<&str>) -> &str {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("(not provided)")
+}
+
+fn render_prompt_template(template: &str, values: &PromptTemplateValues<'_>) -> String {
+    template
+        .replace("{{role}}", prompt_value(values.role))
+        .replace(
+            "{{interview_context}}",
+            prompt_value(values.interview_context),
+        )
+        .replace("{{transcript}}", prompt_value(values.transcript))
+        .replace(
+            "{{pending_questions}}",
+            prompt_value(values.pending_questions),
+        )
+        .replace("{{question}}", prompt_value(values.question))
+        .replace(
+            "{{repository_context}}",
+            prompt_value(values.repository_context),
+        )
+}
+
+pub fn validate_prompt_template(template: Option<&str>) -> Result<(), String> {
+    let Some(template) = template.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    if template.chars().count() > MAX_PROMPT_TEMPLATE_CHARS {
+        return Err(format!(
+            "Prompt templates cannot exceed {MAX_PROMPT_TEMPLATE_CHARS} characters."
+        ));
+    }
+
+    let mut remainder = template;
+    while let Some(start) = remainder.find("{{") {
+        let after_start = &remainder[start..];
+        let Some(end) = after_start.find("}}") else {
+            return Err("Prompt contains an unclosed placeholder.".to_string());
+        };
+        let placeholder = &after_start[..end + 2];
+        if !PROMPT_PLACEHOLDERS.contains(&placeholder) {
+            return Err(format!("Unknown prompt placeholder: {placeholder}"));
+        }
+        remainder = &after_start[end + 2..];
+    }
+    if remainder.contains("}}") {
+        return Err("Prompt contains a closing placeholder without an opening {{.".to_string());
+    }
+    Ok(())
+}
+
+fn configured_prompt<'a>(override_prompt: Option<&'a str>, default_prompt: &'a str) -> &'a str {
+    override_prompt
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(default_prompt)
+}
+
+fn assemble_system_prompt(
+    template: &str,
+    contract: &str,
+    values: &PromptTemplateValues<'_>,
+) -> String {
+    format!(
+        "{}\n\n{}",
+        render_prompt_template(template, values),
+        contract
+    )
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct InterviewAnswer {
     pub question_context: String,
     pub answer: String,
+}
+
+#[derive(Clone, Serialize)]
+struct InterviewAnswerDelta<'a> {
+    request_id: &'a str,
+    delta: &'a str,
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,12 +262,25 @@ fn repair_truncated_json(s: &str) -> Option<String> {
 /// Parses the extraction response, retrying once through `repair_truncated_json` if strict
 /// parsing fails - rather than losing the whole (correctly-formed-up-to-that-point) response
 /// to a truncated final brace.
-fn parse_questions_response(cleaned: &str) -> Result<ExtractQuestionsLlmResponse, serde_json::Error> {
+fn parse_questions_response(
+    cleaned: &str,
+) -> Result<ExtractQuestionsLlmResponse, serde_json::Error> {
     match serde_json::from_str::<ExtractQuestionsLlmResponse>(cleaned) {
         Ok(parsed) => Ok(parsed),
         Err(original_err) => match repair_truncated_json(cleaned) {
+            Some(repaired) => serde_json::from_str::<ExtractQuestionsLlmResponse>(&repaired)
+                .map_err(|_| original_err),
+            None => Err(original_err),
+        },
+    }
+}
+
+fn parse_extract_and_answer_response(cleaned: &str) -> Result<AskLlmResponse, serde_json::Error> {
+    match serde_json::from_str::<AskLlmResponse>(cleaned) {
+        Ok(parsed) => Ok(parsed),
+        Err(original_err) => match repair_truncated_json(cleaned) {
             Some(repaired) => {
-                serde_json::from_str::<ExtractQuestionsLlmResponse>(&repaired).map_err(|_| original_err)
+                serde_json::from_str::<AskLlmResponse>(&repaired).map_err(|_| original_err)
             }
             None => Err(original_err),
         },
@@ -174,6 +320,39 @@ mod parse_questions_response_tests {
     fn genuinely_invalid_response_still_errors() {
         let raw = "not json at all";
         assert!(parse_questions_response(raw).is_err());
+    }
+
+    #[test]
+    fn parses_single_call_question_and_answer() {
+        let raw = r#"{"question":"How would you design a rate limiter, and what trade-offs would you consider?","answer":"Use a token bucket when controlled bursts are acceptable."}"#;
+        let parsed = parse_extract_and_answer_response(raw).expect("should parse");
+        assert!(parsed.question.unwrap().contains("trade-offs"));
+        assert!(parsed.answer.unwrap().contains("token bucket"));
+    }
+
+    #[test]
+    fn renders_supported_prompt_placeholders() {
+        let rendered = render_prompt_template(
+            "Role={{role}} Context={{interview_context}} Question={{question}} Repo={{repository_context}}",
+            &PromptTemplateValues {
+                role: Some("Backend engineer"),
+                interview_context: Some("Fintech"),
+                transcript: None,
+                pending_questions: None,
+                question: Some("Design a rate limiter"),
+                repository_context: None,
+            },
+        );
+        assert!(rendered.contains("Role=Backend engineer"));
+        assert!(rendered.contains("Question=Design a rate limiter"));
+        assert!(rendered.contains("Repo=(not provided)"));
+    }
+
+    #[test]
+    fn rejects_unknown_and_unclosed_prompt_placeholders() {
+        assert!(validate_prompt_template(Some("Use {{company_name}}")).is_err());
+        assert!(validate_prompt_template(Some("Use {{role")).is_err());
+        assert!(validate_prompt_template(Some("Use {{role}}")).is_ok());
     }
 }
 
@@ -228,12 +407,28 @@ pub async fn ask_interview_question<R: Runtime>(
         .await
         .map_err(|e| format!("Failed to load interview settings: {e}"))?;
 
-    let persona = resolve_persona(role_prompt.as_deref(), interview_settings.system_prompt.as_deref());
-    let system_prompt = format!("{persona}\n\n{ASK_JSON_INSTRUCTIONS}");
-
+    let persona = resolve_persona(
+        role_prompt.as_deref(),
+        interview_settings.system_prompt.as_deref(),
+    );
     let (resolved, model_name) = resolve_interview_llm_config(pool).await?;
 
     let repo_context = fetch_repo_context(pool, truncated).await;
+    let system_prompt = assemble_system_prompt(
+        configured_prompt(
+            interview_settings.answer_prompt.as_deref(),
+            DEFAULT_ANSWER_PROMPT_TEMPLATE,
+        ),
+        ASK_JSON_INSTRUCTIONS,
+        &PromptTemplateValues {
+            role: Some(persona),
+            interview_context: session_context.as_deref(),
+            transcript: Some(truncated),
+            pending_questions: None,
+            question: None,
+            repository_context: repo_context.as_deref(),
+        },
+    );
     let user_prompt = match &repo_context {
         Some(context) => format!("{truncated}\n\n{context}"),
         None => truncated.to_string(),
@@ -265,12 +460,10 @@ pub async fn ask_interview_question<R: Runtime>(
         .map_err(|e| format!("Model returned an unexpected response: {e}"))?;
 
     match (parsed.question, parsed.answer) {
-        (Some(q), Some(a)) if !q.trim().is_empty() && !a.trim().is_empty() => {
-            Ok(InterviewAnswer {
-                question_context: q,
-                answer: a,
-            })
-        }
+        (Some(q), Some(a)) if !q.trim().is_empty() && !a.trim().is_empty() => Ok(InterviewAnswer {
+            question_context: q,
+            answer: a,
+        }),
         _ => Err("No question found in the transcript yet.".to_string()),
     }
 }
@@ -288,30 +481,67 @@ async fn answer_specific_question(
     role_prompt: Option<&str>,
     session_context: Option<&str>,
 ) -> Result<InterviewAnswer, String> {
+    answer_specific_question_internal(
+        pool,
+        app_data_dir,
+        question,
+        transcript_context,
+        role_prompt,
+        session_context,
+        None,
+    )
+    .await
+}
+
+async fn answer_specific_question_internal(
+    pool: &SqlitePool,
+    app_data_dir: Option<&PathBuf>,
+    question: &str,
+    transcript_context: &str,
+    role_prompt: Option<&str>,
+    session_context: Option<&str>,
+    mut on_delta: Option<&mut (dyn FnMut(&str) + Send)>,
+) -> Result<InterviewAnswer, String> {
     let interview_settings = SettingsRepository::get_interview_settings(pool)
         .await
         .map_err(|e| format!("Failed to load interview settings: {e}"))?;
 
     let persona = resolve_persona(role_prompt, interview_settings.system_prompt.as_deref());
-    let system_prompt = format!("{persona}\n\n{ASK_SPECIFIC_QUESTION_INSTRUCTIONS}");
 
     let trimmed_context = transcript_context.trim();
-    let user_prompt = if trimmed_context.is_empty() {
+    let truncated_context = if trimmed_context.len() > MAX_TRANSCRIPT_CHARS {
+        let start = trimmed_context.len() - MAX_TRANSCRIPT_CHARS;
+        let safe_start = (start..trimmed_context.len())
+            .find(|&i| trimmed_context.is_char_boundary(i))
+            .unwrap_or(start);
+        &trimmed_context[safe_start..]
+    } else {
+        trimmed_context
+    };
+    let user_prompt = if truncated_context.is_empty() {
         format!("Question to answer: {question}")
     } else {
-        let truncated_context = if trimmed_context.len() > MAX_TRANSCRIPT_CHARS {
-            let start = trimmed_context.len() - MAX_TRANSCRIPT_CHARS;
-            let safe_start = (start..trimmed_context.len())
-                .find(|&i| trimmed_context.is_char_boundary(i))
-                .unwrap_or(start);
-            &trimmed_context[safe_start..]
-        } else {
-            trimmed_context
-        };
-        format!("Question to answer: {question}\n\nTranscript context (optional):\n{truncated_context}")
+        format!(
+            "Question to answer: {question}\n\nTranscript context (optional):\n{truncated_context}"
+        )
     };
 
     let repo_context = fetch_repo_context(pool, question).await;
+    let system_prompt = assemble_system_prompt(
+        configured_prompt(
+            interview_settings.answer_prompt.as_deref(),
+            DEFAULT_ANSWER_PROMPT_TEMPLATE,
+        ),
+        ASK_SPECIFIC_QUESTION_INSTRUCTIONS,
+        &PromptTemplateValues {
+            role: Some(persona),
+            interview_context: session_context,
+            transcript: Some(truncated_context),
+            pending_questions: None,
+            question: Some(question),
+            repository_context: repo_context.as_deref(),
+        },
+    );
     let user_prompt = match &repo_context {
         Some(context) => format!("{user_prompt}\n\n{context}"),
         None => user_prompt,
@@ -321,22 +551,42 @@ async fn answer_specific_question(
     let (resolved, model_name) = resolve_interview_llm_config(pool).await?;
     let client = Client::new();
 
-    let raw = generate_summary(
-        &client,
-        &resolved.provider,
-        &model_name,
-        &resolved.api_key,
-        &system_prompt,
-        &user_prompt,
-        resolved.ollama_endpoint.as_deref(),
-        resolved.custom_openai_endpoint.as_deref(),
-        resolved.custom_openai_max_tokens,
-        resolved.custom_openai_temperature,
-        resolved.custom_openai_top_p,
-        app_data_dir,
-        None,
-    )
-    .await?;
+    let raw = if let Some(callback) = on_delta.as_mut() {
+        generate_summary_streaming(
+            &client,
+            &resolved.provider,
+            &model_name,
+            &resolved.api_key,
+            &system_prompt,
+            &user_prompt,
+            resolved.ollama_endpoint.as_deref(),
+            resolved.custom_openai_endpoint.as_deref(),
+            resolved.custom_openai_max_tokens,
+            resolved.custom_openai_temperature,
+            resolved.custom_openai_top_p,
+            app_data_dir,
+            None,
+            |delta| callback(delta),
+        )
+        .await?
+    } else {
+        generate_summary(
+            &client,
+            &resolved.provider,
+            &model_name,
+            &resolved.api_key,
+            &system_prompt,
+            &user_prompt,
+            resolved.ollama_endpoint.as_deref(),
+            resolved.custom_openai_endpoint.as_deref(),
+            resolved.custom_openai_max_tokens,
+            resolved.custom_openai_temperature,
+            resolved.custom_openai_top_p,
+            app_data_dir,
+            None,
+        )
+        .await?
+    };
 
     Ok(InterviewAnswer {
         question_context: question.to_string(),
@@ -475,19 +725,36 @@ pub async fn extract_interview_questions<R: Runtime>(
         .await
         .map_err(|e| format!("Failed to load interview settings: {e}"))?;
 
-    let persona = resolve_persona(role_prompt.as_deref(), interview_settings.system_prompt.as_deref());
-    let system_prompt = format!("{persona}\n\n{EXTRACT_QUESTIONS_JSON_INSTRUCTIONS}");
-
+    let persona = resolve_persona(
+        role_prompt.as_deref(),
+        interview_settings.system_prompt.as_deref(),
+    );
     let (resolved, model_name) = resolve_extraction_llm_config(pool).await?;
 
-    let user_prompt = if pending_questions.is_empty() {
+    let pending_list = pending_questions
+        .iter()
+        .map(|question| format!("- {question}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let system_prompt = assemble_system_prompt(
+        configured_prompt(
+            interview_settings.extraction_prompt.as_deref(),
+            DEFAULT_EXTRACTION_PROMPT_TEMPLATE,
+        ),
+        EXTRACT_QUESTIONS_JSON_INSTRUCTIONS,
+        &PromptTemplateValues {
+            role: Some(persona),
+            interview_context: session_context.as_deref(),
+            transcript: Some(truncated),
+            pending_questions: Some(&pending_list),
+            question: None,
+            repository_context: None,
+        },
+    );
+
+    let user_prompt = if pending_list.is_empty() {
         format!("Transcript since last extraction (each line timestamped [mm:ss]):\n{truncated}")
     } else {
-        let pending_list = pending_questions
-            .iter()
-            .map(|q| format!("- {q}"))
-            .collect::<Vec<_>>()
-            .join("\n");
         format!(
             "PENDING questions already detected but not yet answered:\n{pending_list}\n\nTranscript since last extraction (each line timestamped [mm:ss]):\n{truncated}"
         )
@@ -535,6 +802,126 @@ pub async fn extract_interview_questions<R: Runtime>(
         .collect())
 }
 
+/// Extracts the newest complete question group and answers it with exactly one model
+/// request. The returned question and answer originate from one structured response.
+#[tauri::command]
+pub async fn extract_and_answer_interview_question<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    transcript_text: String,
+    pending_questions: Vec<String>,
+    role_prompt: Option<String>,
+    session_context: Option<String>,
+) -> Result<Option<InterviewAnswer>, String> {
+    let trimmed = transcript_text.trim();
+    if trimmed.is_empty() {
+        return Err("No transcript available yet to extract a question from.".to_string());
+    }
+
+    let truncated = if trimmed.len() > MAX_TRANSCRIPT_CHARS {
+        let start = trimmed.len() - MAX_TRANSCRIPT_CHARS;
+        let safe_start = (start..trimmed.len())
+            .find(|&i| trimmed.is_char_boundary(i))
+            .unwrap_or(start);
+        &trimmed[safe_start..]
+    } else {
+        trimmed
+    };
+
+    let pool = state.db_manager.pool();
+    let interview_settings = SettingsRepository::get_interview_settings(pool)
+        .await
+        .map_err(|e| format!("Failed to load interview settings: {e}"))?;
+    let persona = resolve_persona(
+        role_prompt.as_deref(),
+        interview_settings.system_prompt.as_deref(),
+    );
+
+    let pending_list = pending_questions
+        .iter()
+        .map(|question| format!("- {question}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let pending_context = if pending_list.is_empty() {
+        String::new()
+    } else {
+        format!("PENDING questions already detected:\n{pending_list}\n\n")
+    };
+    let user_prompt = format!("{pending_context}Transcript since last extraction (each line timestamped [mm:ss]):\n{truncated}");
+    let repo_context = fetch_repo_context(pool, truncated).await;
+    let template_values = PromptTemplateValues {
+        role: Some(persona),
+        interview_context: session_context.as_deref(),
+        transcript: Some(truncated),
+        pending_questions: Some(&pending_list),
+        question: Some("the newest complete question extracted from the transcript"),
+        repository_context: repo_context.as_deref(),
+    };
+    let extraction_guidance = render_prompt_template(
+        configured_prompt(
+            interview_settings.extraction_prompt.as_deref(),
+            DEFAULT_EXTRACTION_PROMPT_TEMPLATE,
+        ),
+        &template_values,
+    );
+    let answer_guidance = render_prompt_template(
+        configured_prompt(
+            interview_settings.answer_prompt.as_deref(),
+            DEFAULT_ANSWER_PROMPT_TEMPLATE,
+        ),
+        &template_values,
+    );
+    let system_prompt = format!(
+        "{extraction_guidance}\n\n{answer_guidance}\n\n{EXTRACT_AND_ANSWER_JSON_INSTRUCTIONS}"
+    );
+    let user_prompt = match &repo_context {
+        Some(context) => format!("{user_prompt}\n\n{context}"),
+        None => user_prompt,
+    };
+    let user_prompt = with_session_context(user_prompt, session_context.as_deref());
+
+    let (resolved, model_name) = resolve_interview_llm_config(pool).await?;
+    let app_data_dir = app.path().app_data_dir().ok();
+    let client = Client::new();
+    let raw = generate_summary(
+        &client,
+        &resolved.provider,
+        &model_name,
+        &resolved.api_key,
+        &system_prompt,
+        &user_prompt,
+        resolved.ollama_endpoint.as_deref(),
+        resolved.custom_openai_endpoint.as_deref(),
+        resolved.custom_openai_max_tokens,
+        resolved.custom_openai_temperature,
+        resolved.custom_openai_top_p,
+        app_data_dir.as_ref(),
+        None,
+    )
+    .await?;
+
+    log::info!(
+        "[extract_and_answer_interview_question] Raw model response:\n{}",
+        raw
+    );
+
+    let cleaned = clean_llm_markdown_output(&raw);
+    let parsed = parse_extract_and_answer_response(&cleaned)
+        .map_err(|e| format!("Model returned an unexpected response: {e}"))?;
+
+    match (parsed.question, parsed.answer) {
+        (Some(question), Some(answer))
+            if !question.trim().is_empty() && !answer.trim().is_empty() =>
+        {
+            Ok(Some(InterviewAnswer {
+                question_context: question,
+                answer,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Answers an already-detected question directly - a thin wrapper around the same
 /// `answer_specific_question` helper `extract_and_answer_screenshot_question` uses, just
 /// skipping the vision-extraction step since the question text is already known (surfaced
@@ -561,3 +948,43 @@ pub async fn answer_detected_question<R: Runtime>(
     .await
 }
 
+/// Streams an already-detected question's answer through request-scoped delta events.
+/// The command still resolves with the canonical complete answer so the frontend can
+/// replace any transient Markdown state and persist only validated output.
+#[tauri::command]
+pub async fn stream_answer_detected_question<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    request_id: String,
+    question: String,
+    transcript_context: String,
+    role_prompt: Option<String>,
+    session_context: Option<String>,
+) -> Result<InterviewAnswer, String> {
+    let pool = state.db_manager.pool();
+    let app_data_dir = app.path().app_data_dir().ok();
+    let event_app = app.clone();
+    let event_request_id = request_id.clone();
+    let mut emit_delta = move |delta: &str| {
+        if let Err(error) = event_app.emit(
+            "interview-answer-delta",
+            InterviewAnswerDelta {
+                request_id: &event_request_id,
+                delta,
+            },
+        ) {
+            log::warn!("Failed to emit interview answer delta: {error}");
+        }
+    };
+
+    answer_specific_question_internal(
+        pool,
+        app_data_dir.as_ref(),
+        question.trim(),
+        &transcript_context,
+        role_prompt.as_deref(),
+        session_context.as_deref(),
+        Some(&mut emit_delta),
+    )
+    .await
+}

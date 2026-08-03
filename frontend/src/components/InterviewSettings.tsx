@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Textarea } from './ui/textarea';
 import { Switch } from './ui/switch';
@@ -6,11 +6,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Input } from './ui/input';
 import { Label } from './ui/label';
 import { Button } from './ui/button';
-import { Pencil, Trash2, Plus } from 'lucide-react';
+import { Code2, Pencil, Trash2, Plus, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import Analytics from '@/lib/analytics';
 import { ModelConfig } from './ModelSettingsModal';
 import { ConfirmationModal } from './ConfirmationModel/confirmation-modal';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 
 const DEFAULT_SYSTEM_PROMPT =
   "You're in a Rust programming language interview, try to answer the questions with examples.";
@@ -56,6 +57,14 @@ interface InterviewSettingsDto {
   extraction_provider: string | null;
   extraction_model: string | null;
   clipboard_watch_enabled: boolean;
+  extraction_prompt: string | null;
+  answer_prompt: string | null;
+}
+
+interface InterviewPromptDefaultsDto {
+  extraction_prompt: string;
+  answer_prompt: string;
+  placeholders: string[];
 }
 
 interface InterviewRole {
@@ -294,6 +303,187 @@ interface InterviewSettingsProps {
   summaryModelConfig?: ModelConfig;
 }
 
+type PromptKind = 'extraction' | 'answer';
+
+const PROMPT_SAMPLES: Record<string, string> = {
+  '{{role}}': 'Senior backend and distributed-systems engineer',
+  '{{interview_context}}': 'High-throughput infrastructure role at a fintech company',
+  '{{transcript}}': '[12:04] How would you design a rate limiter?\n[12:10] What trade-offs would you consider?',
+  '{{pending_questions}}': '- Explain how you would monitor the service.',
+  '{{question}}': 'How would you design a rate limiter, and what trade-offs would you consider?',
+  '{{repository_context}}': 'The service uses Rust, Axum, Redis, and PostgreSQL.',
+};
+
+function unknownPromptPlaceholders(template: string, allowed: string[]): string[] {
+  const placeholders = template.match(/{{[^{}]*}}/g) ?? [];
+  const unknown = placeholders.filter(placeholder => !allowed.includes(placeholder));
+  if ((template.includes('{{') || template.includes('}}')) && placeholders.length === 0) {
+    unknown.push('unclosed placeholder');
+  }
+  return Array.from(new Set(unknown));
+}
+
+function renderPromptPreview(template: string): string {
+  return Object.entries(PROMPT_SAMPLES).reduce(
+    (preview, [placeholder, value]) => preview.replaceAll(placeholder, value),
+    template
+  );
+}
+
+interface PromptTemplateEditorProps {
+  defaults: InterviewPromptDefaultsDto;
+  extractionPrompt: string | null;
+  answerPrompt: string | null;
+  onExtractionPromptChange: (value: string | null) => void;
+  onAnswerPromptChange: (value: string | null) => void;
+  disabled: boolean;
+}
+
+function PromptTemplateEditor({
+  defaults,
+  extractionPrompt,
+  answerPrompt,
+  onExtractionPromptChange,
+  onAnswerPromptChange,
+  disabled,
+}: PromptTemplateEditorProps) {
+  const [activeTab, setActiveTab] = useState<PromptKind>('extraction');
+  const [showPreview, setShowPreview] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const isExtraction = activeTab === 'extraction';
+  const override = isExtraction ? extractionPrompt : answerPrompt;
+  const defaultPrompt = isExtraction ? defaults.extraction_prompt : defaults.answer_prompt;
+  const value = override ?? defaultPrompt;
+  const setValue = isExtraction ? onExtractionPromptChange : onAnswerPromptChange;
+  const availablePlaceholders = defaults.placeholders.filter(placeholder => (
+    isExtraction
+      ? !['{{question}}', '{{repository_context}}'].includes(placeholder)
+      : placeholder !== '{{pending_questions}}'
+  ));
+  const unknownPlaceholders = unknownPromptPlaceholders(value, defaults.placeholders);
+
+  const insertPlaceholder = (placeholder: string) => {
+    const textarea = textareaRef.current;
+    const selectionStart = textarea?.selectionStart ?? value.length;
+    const selectionEnd = textarea?.selectionEnd ?? value.length;
+    const next = `${value.slice(0, selectionStart)}${placeholder}${value.slice(selectionEnd)}`;
+    setValue(next);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      const cursor = selectionStart + placeholder.length;
+      textareaRef.current?.setSelectionRange(cursor, cursor);
+    });
+  };
+
+  return (
+    <details className="group overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-4 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500">
+        <div className="flex items-start gap-3">
+          <div className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-700">
+            <Code2 className="h-4 w-4" aria-hidden="true" />
+          </div>
+          <div>
+            <div className="text-sm font-semibold text-slate-900">Advanced prompt templates</div>
+            <p className="mt-0.5 text-xs leading-5 text-slate-500">
+              Customize question detection and answer style. Meetily keeps response formatting protected.
+            </p>
+          </div>
+        </div>
+        <span className="text-xs font-medium text-slate-500 group-open:hidden">Customize</span>
+        <span className="hidden text-xs font-medium text-slate-500 group-open:inline">Close</span>
+      </summary>
+
+      <div className="border-t border-slate-200 p-4">
+        <Tabs value={activeTab} onValueChange={value => { setActiveTab(value as PromptKind); setShowPreview(false); }}>
+          <TabsList className="grid h-9 w-full max-w-md grid-cols-2">
+            <TabsTrigger value="extraction" className="text-xs">Question extraction</TabsTrigger>
+            <TabsTrigger value="answer" className="text-xs">Answer generation</TabsTrigger>
+          </TabsList>
+
+          {(['extraction', 'answer'] as const).map(kind => (
+            <TabsContent key={kind} value={kind} className="mt-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <Label htmlFor={`interview-${kind}-prompt`} className="text-sm font-medium text-slate-800">
+                    {kind === 'extraction' ? 'Extraction instructions' : 'Answer instructions'}
+                  </Label>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {kind === 'extraction'
+                      ? 'Used by Extract and the single-call Extract & answer action.'
+                      : 'Used by Answer, Ask again, screenshots, and Extract & answer.'}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 gap-1.5 text-xs"
+                  onClick={() => setValue(null)}
+                  disabled={disabled || override === null}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Reset
+                </Button>
+              </div>
+
+              <Textarea
+                ref={textareaRef}
+                id={`interview-${kind}-prompt`}
+                value={value}
+                onChange={event => setValue(event.target.value)}
+                rows={9}
+                spellCheck={false}
+                disabled={disabled}
+                className="resize-y bg-slate-950 font-mono text-xs leading-5 text-slate-100 placeholder:text-slate-500"
+              />
+
+              <div>
+                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Insert variable
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {availablePlaceholders.map(placeholder => (
+                    <button
+                      key={placeholder}
+                      type="button"
+                      onClick={() => insertPlaceholder(placeholder)}
+                      disabled={disabled}
+                      className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-600 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50"
+                    >
+                      {placeholder}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {unknownPlaceholders.length > 0 && (
+                <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  Unknown or incomplete placeholder: {unknownPlaceholders.join(', ')}
+                </p>
+              )}
+
+              <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                <p className="text-xs text-slate-500">
+                  {override === null ? 'Using Meetily default' : 'Custom override'}
+                </p>
+                <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setShowPreview(value => !value)}>
+                  {showPreview ? 'Hide preview' : 'Preview with sample data'}
+                </Button>
+              </div>
+
+              {showPreview && (
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-100 p-3 text-xs leading-5 text-slate-700">
+                  {renderPromptPreview(value)}
+                </pre>
+              )}
+            </TabsContent>
+          ))}
+        </Tabs>
+      </div>
+    </details>
+  );
+}
+
 export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }: InterviewSettingsProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -307,6 +497,9 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
   const [extractionUseInterviewModel, setExtractionUseInterviewModel] = useState(true);
   const [extractionProvider, setExtractionProvider] = useState('openai');
   const [extractionModel, setExtractionModel] = useState('');
+  const [promptDefaults, setPromptDefaults] = useState<InterviewPromptDefaultsDto | null>(null);
+  const [extractionPrompt, setExtractionPrompt] = useState<string | null>(null);
+  const [answerPrompt, setAnswerPrompt] = useState<string | null>(null);
   const [clipboardWatchEnabled, setClipboardWatchEnabled] = useState(false);
   const [cbmInstalled, setCbmInstalled] = useState<boolean | null>(null);
   const [activeRepo, setActiveRepo] = useState<ActiveRepoStatus | null>(null);
@@ -332,7 +525,10 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
   useEffect(() => {
     const load = async () => {
       try {
-        const settings = await invoke<InterviewSettingsDto>('api_get_interview_settings');
+        const [settings, defaults] = await Promise.all([
+          invoke<InterviewSettingsDto>('api_get_interview_settings'),
+          invoke<InterviewPromptDefaultsDto>('api_get_interview_prompt_defaults'),
+        ]);
         setSystemPrompt(settings.system_prompt?.trim() || DEFAULT_SYSTEM_PROMPT);
         setUseSummaryModel(settings.use_summary_model);
         if (settings.provider) setProvider(settings.provider);
@@ -343,6 +539,9 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
         setExtractionUseInterviewModel(settings.extraction_use_interview_model);
         if (settings.extraction_provider) setExtractionProvider(settings.extraction_provider);
         if (settings.extraction_model) setExtractionModel(settings.extraction_model);
+        setExtractionPrompt(settings.extraction_prompt?.trim() || null);
+        setAnswerPrompt(settings.answer_prompt?.trim() || null);
+        setPromptDefaults(defaults);
         setClipboardWatchEnabled(settings.clipboard_watch_enabled);
       } catch (error) {
         console.error('Failed to load interview settings:', error);
@@ -386,6 +585,19 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
   };
 
   const handleSave = async () => {
+    if (promptDefaults) {
+      const invalidPlaceholders = [
+        ...unknownPromptPlaceholders(extractionPrompt ?? promptDefaults.extraction_prompt, promptDefaults.placeholders),
+        ...unknownPromptPlaceholders(answerPrompt ?? promptDefaults.answer_prompt, promptDefaults.placeholders),
+      ];
+      if (invalidPlaceholders.length > 0) {
+        toast.error('Fix invalid prompt placeholders before saving', {
+          description: Array.from(new Set(invalidPlaceholders)).join(', '),
+        });
+        return;
+      }
+    }
+
     setSaving(true);
     // CBM must actually be installed for the toggle to take effect, regardless of
     // whatever the (possibly stale) local checkbox state claims.
@@ -403,6 +615,8 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
         extractionProvider: extractionUseInterviewModel ? null : extractionProvider,
         extractionModel: extractionUseInterviewModel ? null : (extractionModel.trim() || null),
         clipboardWatchEnabled: effectiveClipboardWatchEnabled,
+        extractionPrompt: extractionPrompt?.trim() || null,
+        answerPrompt: answerPrompt?.trim() || null,
       });
       window.dispatchEvent(new CustomEvent('interview-clipboard-watch-changed', {
         detail: { enabled: effectiveClipboardWatchEnabled },
@@ -413,6 +627,8 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
         provider: useSummaryModel ? 'summary' : provider,
         vision_use_interview_model: visionUseInterviewModel.toString(),
         extraction_use_interview_model: extractionUseInterviewModel.toString(),
+        custom_extraction_prompt: Boolean(extractionPrompt).toString(),
+        custom_answer_prompt: Boolean(answerPrompt).toString(),
         clipboard_watch_enabled: effectiveClipboardWatchEnabled.toString(),
       });
     } catch (error) {
@@ -451,6 +667,17 @@ export function InterviewSettings({ summaryModelConfig: summaryModelConfigProp }
         </p>
         <InterviewRolesManager />
       </div>
+
+      {promptDefaults && (
+        <PromptTemplateEditor
+          defaults={promptDefaults}
+          extractionPrompt={extractionPrompt}
+          answerPrompt={answerPrompt}
+          onExtractionPromptChange={setExtractionPrompt}
+          onAnswerPromptChange={setAnswerPrompt}
+          disabled={saving}
+        />
+      )}
 
       <div className="space-y-2">
         <Label className="block text-sm font-medium text-gray-700">Ask Answer Model</Label>

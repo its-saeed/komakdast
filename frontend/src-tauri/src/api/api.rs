@@ -8,7 +8,9 @@ use crate::{
     database::{
         models::MeetingModel,
         repositories::{
-            interview_answer::{InterviewAnswerInput, InterviewAnswerRow, InterviewAnswersRepository},
+            interview_answer::{
+                InterviewAnswerInput, InterviewAnswerRow, InterviewAnswersRepository,
+            },
             interview_role::{InterviewRole, InterviewRolesRepository},
             meeting::MeetingsRepository,
             repo_index::{ActiveRepoIndex, RepoIndexRepository},
@@ -602,7 +604,12 @@ pub async fn api_save_interview_settings<R: Runtime>(
     extraction_provider: Option<String>,
     extraction_model: Option<String>,
     clipboard_watch_enabled: bool,
+    extraction_prompt: Option<String>,
+    answer_prompt: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    crate::summary::interview_commands::validate_prompt_template(extraction_prompt.as_deref())?;
+    crate::summary::interview_commands::validate_prompt_template(answer_prompt.as_deref())?;
+
     SettingsRepository::save_interview_settings(
         state.db_manager.pool(),
         system_prompt.as_deref(),
@@ -616,11 +623,24 @@ pub async fn api_save_interview_settings<R: Runtime>(
         extraction_provider.as_deref(),
         extraction_model.as_deref(),
         clipboard_watch_enabled,
+        extraction_prompt.as_deref(),
+        answer_prompt.as_deref(),
     )
     .await
     .map_err(|e| e.to_string())?;
 
     Ok(serde_json::json!({ "status": "success" }))
+}
+
+#[tauri::command]
+pub async fn api_get_interview_prompt_defaults<R: Runtime>(
+    _app: AppHandle<R>,
+) -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!({
+        "extraction_prompt": crate::summary::interview_commands::DEFAULT_EXTRACTION_PROMPT_TEMPLATE,
+        "answer_prompt": crate::summary::interview_commands::DEFAULT_ANSWER_PROMPT_TEMPLATE,
+        "placeholders": crate::summary::interview_commands::PROMPT_PLACEHOLDERS,
+    }))
 }
 
 /// Lists all interview Roles (named persona presets), seeding a "Default" role the first
@@ -960,7 +980,10 @@ pub async fn api_get_meeting_metadata<R: Runtime>(
     meeting_id: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<MeetingMetadata, String> {
-    log_info!("api_get_meeting_metadata called for meeting_id: {}", meeting_id);
+    log_info!(
+        "api_get_meeting_metadata called for meeting_id: {}",
+        meeting_id
+    );
 
     let pool = state.db_manager.pool();
 
@@ -1004,7 +1027,9 @@ pub async fn api_get_meeting_transcripts<R: Runtime>(
 
     let pool = state.db_manager.pool();
 
-    match MeetingsRepository::get_meeting_transcripts_paginated(pool, &meeting_id, limit, offset).await {
+    match MeetingsRepository::get_meeting_transcripts_paginated(pool, &meeting_id, limit, offset)
+        .await
+    {
         Ok((transcripts, total_count)) => {
             log_info!(
                 "Successfully retrieved {} transcripts for meeting {} (total: {})",
@@ -1035,7 +1060,11 @@ pub async fn api_get_meeting_transcripts<R: Runtime>(
             })
         }
         Err(e) => {
-            log_error!("Error retrieving transcripts for meeting {}: {}", meeting_id, e);
+            log_error!(
+                "Error retrieving transcripts for meeting {}: {}",
+                meeting_id,
+                e
+            );
             Err(format!("Failed to retrieve transcripts: {}", e))
         }
     }
@@ -1104,7 +1133,10 @@ pub async fn api_save_transcript<R: Runtime>(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| {
             log_error!("Failed to parse transcript segments: {}", e);
-            format!("Invalid transcript data format: {}. Please check the data structure.", e)
+            format!(
+                "Invalid transcript data format: {}. Please check the data structure.",
+                e
+            )
         })?;
 
     // Log parsed segments count and first segment details
@@ -1415,7 +1447,10 @@ pub async fn api_save_custom_openai_config<R: Runtime>(
 
     match SettingsRepository::save_custom_openai_config(pool, &config).await {
         Ok(()) => {
-            log_info!("✅ Successfully saved custom OpenAI config for endpoint: {}", config.endpoint);
+            log_info!(
+                "✅ Successfully saved custom OpenAI config for endpoint: {}",
+                config.endpoint
+            );
             Ok(serde_json::json!({
                 "status": "success",
                 "message": "Custom OpenAI configuration saved successfully"
@@ -1441,8 +1476,11 @@ pub async fn api_get_custom_openai_config<R: Runtime>(
     match SettingsRepository::get_custom_openai_config(pool).await {
         Ok(config) => {
             if let Some(ref c) = config {
-                log_info!("✅ Found custom OpenAI config: endpoint='{}', model='{}'",
-                    c.endpoint, c.model);
+                log_info!(
+                    "✅ Found custom OpenAI config: endpoint='{}', model='{}'",
+                    c.endpoint,
+                    c.model
+                );
             } else {
                 log_info!("No custom OpenAI config found");
             }
@@ -1525,7 +1563,7 @@ pub async fn api_test_custom_openai_connection<R: Runtime>(
                                             .get("message")
                                             .and_then(|m| {
                                                 m.get("content")
-                                                .or_else(|| m.get("reasoning_content"))
+                                                    .or_else(|| m.get("reasoning_content"))
                                             })
                                             .is_some();
 
@@ -1543,17 +1581,33 @@ pub async fn api_test_custom_openai_connection<R: Runtime>(
                         }
 
                         // Response was 200 but doesn't match OpenAI format
-                        log_warn!("⚠️ Endpoint returned 200 but response doesn't match OpenAI format: {}", response_text);
+                        log_warn!(
+                            "⚠️ Endpoint returned 200 but response doesn't match OpenAI format: {}",
+                            response_text
+                        );
                         Err("Endpoint is reachable but doesn't appear to be OpenAI-compatible. Response is missing 'choices' array or 'message.content' / 'message.reasoning_content' field.".to_string())
                     }
                     Err(e) => {
-                        log_warn!("⚠️ Endpoint returned 200 but response is not valid JSON: {}", e);
-                        Err(format!("Endpoint is reachable but returned invalid JSON: {}. Response: {}", e, response_text))
+                        log_warn!(
+                            "⚠️ Endpoint returned 200 but response is not valid JSON: {}",
+                            e
+                        );
+                        Err(format!(
+                            "Endpoint is reachable but returned invalid JSON: {}. Response: {}",
+                            e, response_text
+                        ))
                     }
                 }
             } else {
-                log_warn!("⚠️ Custom OpenAI connection test failed with status {}: {}", status, response_text);
-                Err(format!("Connection failed with status {}: {}", status, response_text))
+                log_warn!(
+                    "⚠️ Custom OpenAI connection test failed with status {}: {}",
+                    status,
+                    response_text
+                );
+                Err(format!(
+                    "Connection failed with status {}: {}",
+                    status, response_text
+                ))
             }
         }
         Err(e) => {

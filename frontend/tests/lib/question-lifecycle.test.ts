@@ -15,51 +15,49 @@ function makeQuestion(overrides: Partial<DetectedQuestion> & { id: string }): De
 }
 
 describe('bucketDetectedQuestions', () => {
-  test('all pending/answering questions stay in current, regardless of how many', () => {
+  test('all pending/answering questions stay in current, newest question first', () => {
     const questions = [
-      makeQuestion({ id: 'p1', status: 'pending' }),
-      makeQuestion({ id: 'p2', status: 'pending' }),
-      makeQuestion({ id: 'p3', status: 'answering' }),
+      makeQuestion({ id: 'p1', status: 'pending', createdAt: 1_000 }),
+      makeQuestion({ id: 'p2', status: 'pending', createdAt: 3_000 }),
+      makeQuestion({ id: 'p3', status: 'answering', createdAt: 2_000 }),
     ];
 
     const { current, history } = bucketDetectedQuestions(questions);
 
-    expect(current.map(q => q.id)).toEqual(['p1', 'p2', 'p3']);
+    expect(current.map(q => q.id)).toEqual(['p2', 'p3', 'p1']);
     expect(history).toEqual([]);
   });
 
-  test('only the 3 most-recently-answered stay in current; the rest move to history', () => {
+  test('only the 3 newest questions with answers stay in current; the rest move to history', () => {
     const questions = [
-      makeQuestion({ id: 'a1', status: 'answered', answer: 'x', updatedAt: 1_000 }),
-      makeQuestion({ id: 'a2', status: 'answered', answer: 'x', updatedAt: 4_000 }),
-      makeQuestion({ id: 'a3', status: 'answered', answer: 'x', updatedAt: 2_000 }),
-      makeQuestion({ id: 'a4', status: 'answered', answer: 'x', updatedAt: 3_000 }),
+      makeQuestion({ id: 'a1', status: 'answered', answer: 'x', createdAt: 1_000 }),
+      makeQuestion({ id: 'a2', status: 'answered', answer: 'x', createdAt: 4_000 }),
+      makeQuestion({ id: 'a3', status: 'answered', answer: 'x', createdAt: 2_000 }),
+      makeQuestion({ id: 'a4', status: 'answered', answer: 'x', createdAt: 3_000 }),
     ];
 
     const { current, history } = bucketDetectedQuestions(questions, 3);
 
-    // Most recently *answered* (highest updatedAt) first: a2 (4000), a4 (3000), a3 (2000).
+    // Newest questions first: a2 (4000), a4 (3000), a3 (2000).
     expect(current.map(q => q.id)).toEqual(['a2', 'a4', 'a3']);
     expect(history.map(q => q.id)).toEqual(['a1']);
   });
 
-  test('sorts by updatedAt (answer time), not array/creation order', () => {
-    // a1 was created first (id order) but answered last (highest updatedAt) - it should
-    // still be treated as most recent for the current-tab cap.
+  test('answering never reorders a question', () => {
     const questions = [
-      makeQuestion({ id: 'a1', status: 'answered', answer: 'x', createdAt: 0, updatedAt: 9_000 }),
-      makeQuestion({ id: 'a2', status: 'answered', answer: 'x', createdAt: 1_000, updatedAt: 1_500 }),
+      makeQuestion({ id: 'older', status: 'answered', answer: 'x', createdAt: 1_000, updatedAt: 9_000 }),
+      makeQuestion({ id: 'newer', status: 'pending', createdAt: 2_000, updatedAt: 2_000 }),
     ];
 
     const { current } = bucketDetectedQuestions(questions, 3);
 
-    expect(current.map(q => q.id)).toEqual(['a1', 'a2']);
+    expect(current.map(q => q.id)).toEqual(['newer', 'older']);
   });
 
   test('archived questions always go to history, never current', () => {
     const questions = [
-      makeQuestion({ id: 'arch1', status: 'archived', updatedAt: 5_000 }),
-      makeQuestion({ id: 'p1', status: 'pending' }),
+      makeQuestion({ id: 'arch1', status: 'archived', createdAt: 5_000 }),
+      makeQuestion({ id: 'p1', status: 'pending', createdAt: 6_000 }),
     ];
 
     const { current, history } = bucketDetectedQuestions(questions);
@@ -70,17 +68,49 @@ describe('bucketDetectedQuestions', () => {
 
   test('mixes overflow-answered and archived in history, most recent first', () => {
     const questions = [
-      makeQuestion({ id: 'a1', status: 'answered', answer: 'x', updatedAt: 1_000 }),
-      makeQuestion({ id: 'a2', status: 'answered', answer: 'x', updatedAt: 2_000 }),
-      makeQuestion({ id: 'a3', status: 'answered', answer: 'x', updatedAt: 3_000 }),
-      makeQuestion({ id: 'a4', status: 'answered', answer: 'x', updatedAt: 4_000 }),
-      makeQuestion({ id: 'arch1', status: 'archived', updatedAt: 2_500 }),
+      makeQuestion({ id: 'a1', status: 'answered', answer: 'x', createdAt: 1_000 }),
+      makeQuestion({ id: 'a2', status: 'answered', answer: 'x', createdAt: 2_000 }),
+      makeQuestion({ id: 'a3', status: 'answered', answer: 'x', createdAt: 3_000 }),
+      makeQuestion({ id: 'a4', status: 'answered', answer: 'x', createdAt: 4_000 }),
+      makeQuestion({ id: 'arch1', status: 'archived', createdAt: 2_500 }),
     ];
 
     const { current, history } = bucketDetectedQuestions(questions, 3);
 
     expect(current.map(q => q.id)).toEqual(['a4', 'a3', 'a2']);
     expect(history.map(q => q.id)).toEqual(['arch1', 'a1']);
+  });
+
+  test('mixes unanswered and answered questions strictly by creation time', () => {
+    const questions = [
+      makeQuestion({ id: 'answered-old', status: 'answered', answer: 'x', createdAt: 1_000 }),
+      makeQuestion({ id: 'pending-new', status: 'pending', createdAt: 4_000 }),
+      makeQuestion({ id: 'answered-mid', status: 'answered', answer: 'x', createdAt: 3_000 }),
+      makeQuestion({ id: 'pending-mid', status: 'pending', createdAt: 2_000 }),
+    ];
+
+    const { current } = bucketDetectedQuestions(questions, 3);
+
+    expect(current.map(q => q.id)).toEqual([
+      'pending-new',
+      'answered-mid',
+      'pending-mid',
+      'answered-old',
+    ]);
+  });
+
+  test('an answered question being re-asked still counts toward the answered cap', () => {
+    const questions = [
+      makeQuestion({ id: 'reasking', status: 'answering', answer: 'old answer', createdAt: 4_000 }),
+      makeQuestion({ id: 'a2', status: 'answered', answer: 'x', createdAt: 3_000 }),
+      makeQuestion({ id: 'a3', status: 'answered', answer: 'x', createdAt: 2_000 }),
+      makeQuestion({ id: 'a4', status: 'answered', answer: 'x', createdAt: 1_000 }),
+    ];
+
+    const { current, history } = bucketDetectedQuestions(questions, 3);
+
+    expect(current.map(q => q.id)).toEqual(['reasking', 'a2', 'a3']);
+    expect(history.map(q => q.id)).toEqual(['a4']);
   });
 });
 

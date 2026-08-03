@@ -10,7 +10,7 @@ export interface ExtractedQuestionItem {
 // LLM call - there's essentially nothing new to look at yet.
 export const MIN_EXTRACT_CHARS = 12;
 
-// How many of the most-recently-answered questions stay visible in the Current tab before
+// How many of the newest questions with answers stay visible in the Current tab before
 // older ones move to History (see `bucketDetectedQuestions`).
 export const MAX_CURRENT_ANSWERED = 3;
 
@@ -124,33 +124,39 @@ export function mergeDetectedItems(
 /**
  * Splits detected questions into what the Current tab should show vs. History.
  *
- * `pending`/`answering` questions always stay in `current` - they still need attention and
- * have their own countdown. `answered` questions are sorted by `updatedAt` (when the answer
- * completed, not when the question was first detected/created - `updatedAt` is refreshed on
- * the answer-completion transition) and only the `maxCurrentAnswered` most recent stay in
- * `current`; the rest move to `history` alongside anything `archived` (manually or via
- * countdown expiry - see `expirePendingQuestions`).
+ * Current is a single reverse-chronological question stream: status never changes a
+ * question's position. Every unanswered live question stays until its attention window
+ * expires, while only the newest `maxCurrentAnswered` answer-bearing questions remain.
+ * Everything archived or beyond the answered cap moves to History.
  */
 export function bucketDetectedQuestions(
   questions: DetectedQuestion[],
   maxCurrentAnswered = MAX_CURRENT_ANSWERED
 ): { current: DetectedQuestion[]; history: DetectedQuestion[] } {
-  const live = questions.filter(q => q.status === 'pending' || q.status === 'answering');
-  const answeredByRecency = questions
-    .filter(q => q.status === 'answered')
+  const isAnswerBearing = (q: DetectedQuestion) =>
+    q.status === 'answered' || (q.status === 'answering' && Boolean(q.answer));
+  const liveUnanswered = questions.filter(q =>
+    q.status === 'pending' || (q.status === 'answering' && !q.answer)
+  );
+  const answeredByQuestionRecency = questions
+    .filter(isAnswerBearing)
     .slice()
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort((a, b) => b.createdAt - a.createdAt);
   const archived = questions
     .filter(q => q.status === 'archived')
     .slice()
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort((a, b) => b.createdAt - a.createdAt);
 
-  const currentAnswered = answeredByRecency.slice(0, maxCurrentAnswered);
-  const overflowAnswered = answeredByRecency.slice(maxCurrentAnswered);
+  const currentAnswered = answeredByQuestionRecency.slice(0, maxCurrentAnswered);
+  const overflowAnswered = answeredByQuestionRecency.slice(maxCurrentAnswered);
+  const currentIds = new Set([...liveUnanswered, ...currentAnswered].map(q => q.id));
 
   return {
-    current: [...live, ...currentAnswered],
-    history: [...overflowAnswered, ...archived].sort((a, b) => b.updatedAt - a.updatedAt),
+    current: questions
+      .filter(q => currentIds.has(q.id))
+      .slice()
+      .sort((a, b) => b.createdAt - a.createdAt),
+    history: [...overflowAnswered, ...archived].sort((a, b) => b.createdAt - a.createdAt),
   };
 }
 

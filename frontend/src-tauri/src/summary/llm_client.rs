@@ -1,3 +1,4 @@
+use futures_util::StreamExt;
 use reqwest::{header, Client};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -25,6 +26,8 @@ pub struct ChatRequest {
     pub temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream: Option<bool>,
 }
 
 // Generic structure for OpenAI-compatible API chat responses
@@ -50,6 +53,8 @@ pub struct ClaudeRequest {
     pub max_tokens: u32,
     pub system: String,
     pub messages: Vec<ChatMessage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream: Option<bool>,
 }
 
 // Claude-specific response structure
@@ -125,6 +130,82 @@ pub async fn generate_summary(
     app_data_dir: Option<&PathBuf>,
     cancellation_token: Option<&CancellationToken>,
 ) -> Result<String, String> {
+    generate_summary_internal(
+        client,
+        provider,
+        model_name,
+        api_key,
+        system_prompt,
+        user_prompt,
+        ollama_endpoint,
+        custom_openai_endpoint,
+        max_tokens,
+        temperature,
+        top_p,
+        app_data_dir,
+        cancellation_token,
+        None,
+    )
+    .await
+}
+
+/// Generates an LLM response while forwarding each text delta as it arrives. Remote
+/// providers use their SSE APIs. The built-in sidecar currently returns one final delta,
+/// preserving the same interface until it exposes token callbacks.
+pub async fn generate_summary_streaming<F>(
+    client: &Client,
+    provider: &LLMProvider,
+    model_name: &str,
+    api_key: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    ollama_endpoint: Option<&str>,
+    custom_openai_endpoint: Option<&str>,
+    max_tokens: Option<u32>,
+    temperature: Option<f32>,
+    top_p: Option<f32>,
+    app_data_dir: Option<&PathBuf>,
+    cancellation_token: Option<&CancellationToken>,
+    mut on_delta: F,
+) -> Result<String, String>
+where
+    F: FnMut(&str) + Send,
+{
+    generate_summary_internal(
+        client,
+        provider,
+        model_name,
+        api_key,
+        system_prompt,
+        user_prompt,
+        ollama_endpoint,
+        custom_openai_endpoint,
+        max_tokens,
+        temperature,
+        top_p,
+        app_data_dir,
+        cancellation_token,
+        Some(&mut on_delta),
+    )
+    .await
+}
+
+async fn generate_summary_internal(
+    client: &Client,
+    provider: &LLMProvider,
+    model_name: &str,
+    api_key: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    ollama_endpoint: Option<&str>,
+    custom_openai_endpoint: Option<&str>,
+    max_tokens: Option<u32>,
+    temperature: Option<f32>,
+    top_p: Option<f32>,
+    app_data_dir: Option<&PathBuf>,
+    cancellation_token: Option<&CancellationToken>,
+    mut on_delta: Option<&mut (dyn FnMut(&str) + Send)>,
+) -> Result<String, String> {
     // Check if cancelled before starting
     if let Some(token) = cancellation_token {
         if token.is_cancelled() {
@@ -137,7 +218,7 @@ pub async fn generate_summary(
         let app_data_dir = app_data_dir
             .ok_or_else(|| "app_data_dir is required for BuiltInAI provider".to_string())?;
 
-        return crate::summary::summary_engine::generate_with_builtin(
+        let content = crate::summary::summary_engine::generate_with_builtin(
             app_data_dir,
             model_name,
             system_prompt,
@@ -145,7 +226,11 @@ pub async fn generate_summary(
             cancellation_token,
         )
         .await
-        .map_err(|e| e.to_string());
+        .map_err(|e| e.to_string())?;
+        if let Some(callback) = on_delta.as_mut() {
+            callback(&content);
+        }
+        return Ok(content);
     }
 
     let (api_url, mut headers) = match provider {
@@ -192,7 +277,10 @@ pub async fn generate_summary(
                     .parse()
                     .map_err(|_| "Invalid anthropic version".to_string())?,
             );
-            ("https://api.anthropic.com/v1/messages".to_string(), header_map)
+            (
+                "https://api.anthropic.com/v1/messages".to_string(),
+                header_map,
+            )
         }
         LLMProvider::BuiltInAI => {
             // This case is handled earlier with early returns
@@ -219,7 +307,8 @@ pub async fn generate_summary(
     // Build request body based on provider
     let request_body = if provider != &LLMProvider::Claude {
         // For CustomOpenAI, apply optional parameters if provided
-        let (max_tokens_val, temperature_val, top_p_val) = if provider == &LLMProvider::CustomOpenAI {
+        let (max_tokens_val, temperature_val, top_p_val) = if provider == &LLMProvider::CustomOpenAI
+        {
             (max_tokens, temperature, top_p)
         } else {
             (None, None, None)
@@ -240,6 +329,7 @@ pub async fn generate_summary(
             max_tokens: max_tokens_val,
             temperature: temperature_val,
             top_p: top_p_val,
+            stream: on_delta.is_some().then_some(true),
         })
     } else {
         serde_json::json!(ClaudeRequest {
@@ -249,11 +339,16 @@ pub async fn generate_summary(
             messages: vec![ChatMessage {
                 role: "user".to_string(),
                 content: user_prompt.to_string(),
-            }]
+            }],
+            stream: on_delta.is_some().then_some(true),
         })
     };
 
-    info!("🐞 LLM Request to {}: model={}", provider_name(provider), model_name);
+    info!(
+        "🐞 LLM Request to {}: model={}",
+        provider_name(provider),
+        model_name
+    );
 
     // Send request with timeout and cancellation support
     let request_future = client
@@ -297,6 +392,61 @@ pub async fn generate_summary(
         return Err(format!("LLM API request failed: {}", error_body));
     }
 
+    if let Some(callback) = on_delta.as_mut() {
+        let mut response_stream = response.bytes_stream();
+        let mut pending = Vec::<u8>::new();
+        let mut content = String::new();
+
+        loop {
+            let next_chunk = if let Some(token) = cancellation_token {
+                tokio::select! {
+                    next = response_stream.next() => next,
+                    _ = token.cancelled() => {
+                        return Err("Summary generation was cancelled".to_string());
+                    }
+                }
+            } else {
+                response_stream.next().await
+            };
+            let Some(chunk_result) = next_chunk else {
+                break;
+            };
+
+            let chunk = chunk_result.map_err(|e| format!("Failed to read LLM stream: {e}"))?;
+            pending.extend_from_slice(&chunk);
+
+            while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
+                let line = pending.drain(..=newline).collect::<Vec<_>>();
+                let line = std::str::from_utf8(&line[..line.len().saturating_sub(1)])
+                    .map_err(|e| format!("LLM stream contained invalid UTF-8: {e}"))?
+                    .trim_end_matches('\r');
+                if let Some(delta) = parse_sse_text_delta(provider, line)? {
+                    callback(&delta);
+                    content.push_str(&delta);
+                }
+            }
+        }
+
+        if !pending.is_empty() {
+            let line = std::str::from_utf8(&pending)
+                .map_err(|e| format!("LLM stream contained invalid UTF-8: {e}"))?
+                .trim_end_matches(['\r', '\n']);
+            if let Some(delta) = parse_sse_text_delta(provider, line)? {
+                callback(&delta);
+                content.push_str(&delta);
+            }
+        }
+
+        if content.trim().is_empty() {
+            return Err("No content in LLM response".to_string());
+        }
+        info!(
+            "🐞 Streaming LLM response received from {}",
+            provider_name(provider)
+        );
+        return Ok(content.trim().to_string());
+    }
+
     // Parse response based on provider
     if provider == &LLMProvider::Claude {
         let chat_response = response
@@ -329,6 +479,57 @@ pub async fn generate_summary(
             .content
             .trim();
         Ok(content.to_string())
+    }
+}
+
+fn parse_sse_text_delta(provider: &LLMProvider, line: &str) -> Result<Option<String>, String> {
+    let Some(data) = line.strip_prefix("data:") else {
+        return Ok(None);
+    };
+    let data = data.trim_start();
+    if data.is_empty() || data == "[DONE]" {
+        return Ok(None);
+    }
+
+    let event: serde_json::Value =
+        serde_json::from_str(data).map_err(|e| format!("Failed to parse LLM stream event: {e}"))?;
+    let text = if provider == &LLMProvider::Claude {
+        event
+            .pointer("/delta/text")
+            .and_then(serde_json::Value::as_str)
+    } else {
+        event
+            .pointer("/choices/0/delta/content")
+            .and_then(serde_json::Value::as_str)
+    };
+    Ok(text.filter(|value| !value.is_empty()).map(str::to_string))
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    use super::*;
+
+    #[test]
+    fn parses_openai_compatible_text_delta() {
+        let line = r#"data: {"choices":[{"delta":{"content":"hello"}}]}"#;
+        assert_eq!(
+            parse_sse_text_delta(&LLMProvider::OpenAI, line).unwrap(),
+            Some("hello".to_string())
+        );
+    }
+
+    #[test]
+    fn parses_claude_text_delta_and_ignores_other_events() {
+        let delta =
+            r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"world"}}"#;
+        assert_eq!(
+            parse_sse_text_delta(&LLMProvider::Claude, delta).unwrap(),
+            Some("world".to_string())
+        );
+        assert_eq!(
+            parse_sse_text_delta(&LLMProvider::Claude, "event: ping").unwrap(),
+            None
+        );
     }
 }
 

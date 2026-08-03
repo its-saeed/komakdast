@@ -3,7 +3,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { appDataDir } from '@tauri-apps/api/path';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { Play, Pause, Square, Mic, AlertCircle, X, MessageCircleQuestion, Camera, ChevronDown } from 'lucide-react';
+import { Play, Pause, Square, Mic, AlertCircle, X, Camera, ChevronDown, ListChecks, Loader2, Sparkles } from 'lucide-react';
 import { ProcessRequest, SummaryResponse } from '@/types/summary';
 import { listen } from '@tauri-apps/api/event';
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -48,7 +48,7 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
   // Use global recording state context for pause state (syncs with tray operations)
   const recordingState = useRecordingState();
   const isPaused = recordingState.isPaused;
-  const { askInterviewQuestion } = useTranscripts();
+  const { extractQuestionsNow, extractAndAnswerNow, isExtracting } = useTranscripts();
   const { defaultCaptureTargetId } = useInterviewSession();
 
   const [showPlayback, setShowPlayback] = useState(false);
@@ -59,7 +59,7 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
   const [isStopping, setIsStopping] = useState(false);
   const [isPausing, setIsPausing] = useState(false);
   const [isResuming, setIsResuming] = useState(false);
-  const [isAsking, setIsAsking] = useState(false);
+  const [isExtractingAndAnswering, setIsExtractingAndAnswering] = useState(false);
   const [isScreenshotDialogOpen, setIsScreenshotDialogOpen] = useState(false);
   const [screenshotDialogTargetId, setScreenshotDialogTargetId] = useState<string | null>(null);
   const [isNewInterviewDialogOpen, setIsNewInterviewDialogOpen] = useState(false);
@@ -269,20 +269,42 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
     }
   }, [isRecording, isPaused, isResuming]);
 
-  const handleAskInterviewQuestion = useCallback(async () => {
-    if (!isRecording || isAsking) return;
+  const handleExtractQuestions = useCallback(() => {
+    if (!isRecording || isExtracting || isExtractingAndAnswering) return;
+    Analytics.trackButtonClick('extract_latest_questions', 'recording_controls');
+    void extractQuestionsNow();
+  }, [extractQuestionsNow, isExtracting, isExtractingAndAnswering, isRecording]);
 
-    console.log('Asking interview question...');
-    setIsAsking(true);
-
+  const handleExtractAndAnswer = useCallback(async () => {
+    if (!isRecording || isExtracting || isExtractingAndAnswering) return;
+    Analytics.trackButtonClick('extract_and_answer_latest_question', 'recording_controls');
+    setIsExtractingAndAnswering(true);
     try {
-      await askInterviewQuestion();
-    } catch (error) {
-      console.error('Failed to ask interview question:', error);
+      await extractAndAnswerNow();
     } finally {
-      setIsAsking(false);
+      setIsExtractingAndAnswering(false);
     }
-  }, [isRecording, isAsking, askInterviewQuestion]);
+  }, [extractAndAnswerNow, isExtracting, isExtractingAndAnswering, isRecording]);
+
+  useEffect(() => {
+    if (!isRecording) return;
+
+    const handleKeyboardShortcut = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isEditing = target?.isContentEditable
+        || target?.tagName === 'INPUT'
+        || target?.tagName === 'TEXTAREA'
+        || target?.tagName === 'SELECT';
+
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'e' && !isEditing) {
+        event.preventDefault();
+        handleExtractQuestions();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyboardShortcut);
+    return () => window.removeEventListener('keydown', handleKeyboardShortcut);
+  }, [handleExtractQuestions, isRecording]);
 
   useEffect(() => {
     return () => {
@@ -389,7 +411,7 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
   return (
     <TooltipProvider>
       <div className="flex flex-col space-y-1">
-        <div className="flex items-center space-x-1.5 rounded-full bg-white px-2 py-1 shadow-lg">
+        <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
           {isProcessing && !isParentProcessing ? (
             <div className="flex items-center space-x-2">
               <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-gray-900"></div>
@@ -459,7 +481,7 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                       </TooltipContent>
                     </Tooltip>
                   ) : (
-                    // Recording controls (pause/resume + stop)
+                    // Interview action dock
                     <>
                       <Tooltip>
                         <TooltipTrigger asChild>
@@ -474,12 +496,12 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                               }
                             }}
                             disabled={isPausing || isResuming || isStopping}
-                            className={`w-8 h-8 flex items-center justify-center ${isPausing || isResuming || isStopping
-                              ? 'bg-gray-200 border-2 border-gray-300 text-gray-400'
-                              : 'bg-white border-2 border-gray-300 text-gray-600 hover:border-gray-400 hover:bg-gray-50'
-                              } rounded-full transition-colors relative`}
+                            className={`relative flex h-10 w-10 items-center justify-center rounded-lg border transition-colors ${isPausing || isResuming || isStopping
+                              ? 'border-slate-200 bg-slate-100 text-slate-400'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                              }`}
                           >
-                            {isPaused ? <Play size={14} /> : <Pause size={14} />}
+                            {isPaused ? <Play size={16} /> : <Pause size={16} />}
                             {(isPausing || isResuming) && (
                               <div className="absolute -top-8 text-gray-600 font-medium text-xs">
                                 {isPausing ? 'Pausing...' : 'Resuming...'}
@@ -492,30 +514,34 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                         </TooltipContent>
                       </Tooltip>
 
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button
-                            onClick={() => {
-                              Analytics.trackButtonClick('ask_interview_question', 'recording_controls');
-                              handleAskInterviewQuestion();
-                            }}
-                            disabled={isAsking}
-                            className={`w-8 h-8 flex items-center justify-center ${isAsking
-                              ? 'bg-gray-200 border-2 border-gray-300 text-gray-400'
-                              : 'bg-white border-2 border-gray-300 text-gray-600 hover:border-gray-400 hover:bg-gray-50'
-                              } rounded-full transition-colors relative`}
-                          >
-                            {isAsking ? (
-                              <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-gray-600"></div>
-                            ) : (
-                              <MessageCircleQuestion size={14} />
-                            )}
-                          </button>
-                        </TooltipTrigger>
-                        <TooltipContent>
-                          <p>Ask AI to answer the last question in the transcript</p>
-                        </TooltipContent>
-                      </Tooltip>
+                      <button
+                        onClick={handleExtractQuestions}
+                        disabled={isExtracting || isExtractingAndAnswering}
+                        className="inline-flex h-11 min-w-32 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-wait disabled:text-slate-400"
+                      >
+                        {isExtracting && !isExtractingAndAnswering ? (
+                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <ListChecks className="h-4 w-4" aria-hidden="true" />
+                        )}
+                        {isExtracting && !isExtractingAndAnswering ? 'Extracting…' : 'Extract'}
+                        <kbd className="ml-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                          ⌘E
+                        </kbd>
+                      </button>
+
+                      <button
+                        onClick={() => void handleExtractAndAnswer()}
+                        disabled={isExtracting || isExtractingAndAnswering}
+                        className="inline-flex h-11 min-w-44 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-wait disabled:bg-blue-400"
+                      >
+                        {isExtractingAndAnswering ? (
+                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Sparkles className="h-4 w-4" aria-hidden="true" />
+                        )}
+                        {isExtractingAndAnswering ? 'Extracting & answering…' : 'Extract & answer'}
+                      </button>
 
                       <Tooltip>
                         <TooltipTrigger asChild>
@@ -525,9 +551,10 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                               setScreenshotDialogTargetId(defaultCaptureTargetId);
                               setIsScreenshotDialogOpen(true);
                             }}
-                            className="relative flex h-8 w-8 items-center justify-center rounded-full border-2 border-gray-300 bg-white text-gray-600 transition-colors hover:border-gray-400 hover:bg-gray-50"
+                            className="relative inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
                           >
-                            <Camera size={14} />
+                            <Camera size={15} />
+                            Screenshot
                           </button>
                         </TooltipTrigger>
                         <TooltipContent>
@@ -548,7 +575,7 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                                 setScreenshotDialogTargetId(null);
                                 setIsScreenshotDialogOpen(true);
                               }}
-                              className="-ml-2 flex h-8 w-5 items-center justify-center text-gray-400 transition-colors hover:text-gray-600"
+                              className="-ml-2 flex h-10 w-6 items-center justify-center text-slate-400 transition-colors hover:text-slate-700"
                             >
                               <ChevronDown size={12} />
                             </button>
@@ -567,10 +594,13 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                               handleStopRecording();
                             }}
                             disabled={isStopping || isPausing || isResuming}
-                            className={`w-8 h-8 flex items-center justify-center ${isStopping || isPausing || isResuming ? 'bg-gray-400' : 'bg-red-500 hover:bg-red-600'
-                              } rounded-full text-white transition-colors relative`}
+                            className={`relative inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors ${isStopping || isPausing || isResuming
+                              ? 'border-slate-200 bg-slate-100 text-slate-400'
+                              : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                              }`}
                           >
-                            <Square size={14} />
+                            <Square size={13} />
+                            Stop
                             {isStopping && (
                               <div className="absolute -top-8 text-gray-600 font-medium text-xs">
                                 Stopping...
@@ -585,7 +615,7 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                     </>
                   )}
 
-                  <div className="mx-2 flex items-center space-x-1">
+                  {!isRecording && <div className="mx-2 flex items-center space-x-1">
                     {barHeights.map((height, index) => (
                       <div
                         key={index}
@@ -597,7 +627,7 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                         }}
                       />
                     ))}
-                  </div>
+                  </div>}
                 </>
               )}
             </>
