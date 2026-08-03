@@ -624,6 +624,7 @@ pub fn run() {
             // Screenshot question extraction commands
             screenshot::capture::list_capture_targets,
             screenshot::capture::capture_screenshot,
+            screenshot::capture::capture_window_under_cursor,
             screenshot::permissions::request_screen_capture_permission,
             screenshot::permissions::check_screen_recording_permission,
             summary::interview_commands::extract_and_answer_screenshot_question,

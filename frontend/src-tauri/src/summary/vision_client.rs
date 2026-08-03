@@ -7,9 +7,7 @@
 use reqwest::{header, Client};
 use std::time::Duration;
 
-use crate::summary::llm_client::{
-    provider_name, ChatResponse, ClaudeChatResponse, LLMProvider,
-};
+use crate::summary::llm_client::{provider_name, ChatResponse, ClaudeChatResponse, LLMProvider};
 
 const REQUEST_TIMEOUT_DURATION: Duration = Duration::from_secs(120);
 
@@ -64,17 +62,7 @@ async fn extract_via_openai_compatible(
             .map_err(|_| "Invalid content type".to_string())?,
     );
 
-    let body = serde_json::json!({
-        "model": model_name,
-        "messages": [
-            { "role": "system", "content": VISION_EXTRACT_SYSTEM_PROMPT },
-            { "role": "user", "content": [
-                { "type": "text", "text": "What is the interview question shown in this screenshot?" },
-                { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{image_base64}") } }
-            ] }
-        ],
-        "max_tokens": 500
-    });
+    let body = openai_vision_request_body(model_name, image_base64);
 
     let response = client
         .post(api_url)
@@ -107,6 +95,20 @@ async fn extract_via_openai_compatible(
         .trim();
 
     Ok(content.to_string())
+}
+
+fn openai_vision_request_body(model_name: &str, image_base64: &str) -> serde_json::Value {
+    serde_json::json!({
+        "model": model_name,
+        "messages": [
+            { "role": "system", "content": VISION_EXTRACT_SYSTEM_PROMPT },
+            { "role": "user", "content": [
+                { "type": "text", "text": "What is the interview question shown in this screenshot?" },
+                { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{image_base64}") } }
+            ] }
+        ],
+        "max_completion_tokens": 500
+    })
 }
 
 async fn extract_via_claude(
@@ -177,4 +179,22 @@ async fn extract_via_claude(
         .trim();
 
     Ok(content.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::openai_vision_request_body;
+
+    #[test]
+    fn openai_vision_request_uses_completion_token_parameter() {
+        let body = openai_vision_request_body("gpt-5.6-luna", "encoded-image");
+
+        assert_eq!(body["model"], "gpt-5.6-luna");
+        assert_eq!(body["max_completion_tokens"], 500);
+        assert!(body.get("max_tokens").is_none());
+        assert_eq!(
+            body["messages"][1]["content"][1]["image_url"]["url"],
+            "data:image/jpeg;base64,encoded-image"
+        );
+    }
 }

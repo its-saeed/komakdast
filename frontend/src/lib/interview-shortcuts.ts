@@ -1,5 +1,6 @@
 export type InterviewShortcutAction =
   | 'extractAndAnswer'
+  | 'captureWindowUnderCursor'
   | 'showLatestOverlay'
   | 'moveOverlay'
   | 'hideOverlay'
@@ -38,6 +39,13 @@ export const INTERVIEW_SHORTCUT_DEFINITIONS: InterviewShortcutDefinition[] = [
     description: 'Generate a fresh answer for the newest detected question.',
     category: 'Interview actions',
     defaultShortcut: 'Control+Shift+R',
+  },
+  {
+    action: 'captureWindowUnderCursor',
+    label: 'Capture window & answer',
+    description: 'Capture the topmost window under the pointer and answer its visible question.',
+    category: 'Interview actions',
+    defaultShortcut: 'Control+Shift+S',
   },
   {
     action: 'showLatestOverlay',
