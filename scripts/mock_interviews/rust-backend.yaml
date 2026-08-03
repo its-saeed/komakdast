@@ -1,20 +1,108 @@
-# Example scenario for scripts/mock_interview.py
-# python mock_interview.py mock_interviews/rust-backend.yaml
+# Coding-focused coverage scenario for scripts/mock_interview.py.
+#
+# Recommended run:
+#   python scripts/mock_interview.py scripts/mock_interviews/rust-backend.yaml --interactive
+#
+# Use a fresh interview and advance one spoken line at a time. The scenario is designed to
+# exercise the complete copilot flow rather than simulate a candidate's answers:
+#
+#   - Lines 2-4 are one multipart question. Advance through all three, then click
+#     "Extract & Answer" once. Verify that one complete question appears before its answer
+#     starts streaming.
+#   - Use "Ask again" on that card and confirm the old answer is replaced by a new stream.
+#   - Open "Overlay" on any code answer and confirm code highlighting remains readable.
+#   - Line 6 should normally produce a Mermaid flowchart; line 1 should normally not.
+#   - For one later question, click "Extract" without answering and wait 20 seconds to test
+#     movement to History. Use "Discard" on another unanswered question.
+#   - Answer at least four distinct questions to test the three-answer Current limit.
+#
+# Pauses below are short enough for related follow-ups to be grouped, while unrelated
+# questions are separated by a longer pause. Interactive mode is strongly recommended so
+# the UI can be inspected between questions.
 
-rate: 180
-pause_between: 4.0
+rate: 172
+pause_between: 8.0
 
 lines:
-  - text: "Hi, thanks for joining. Can you tell me about your experience with async Rust?"
+  # Simple algorithm: should lead with an approach and code, but usually no Mermaid.
+  - text: >
+      In Rust, implement a function that returns the length of the longest substring with
+      no repeated Unicode scalar values. Aim for linear time, explain why the window never
+      moves backward, and include the important empty-string and repeated-character cases.
+    pause_after: 10.0
 
-  - text: "How does the borrow checker prevent data races at compile time?"
-    pause_after: 5.0
+  # Multipart extraction test: these three nearby utterances must become one question.
+  - text: >
+      Now design and implement a generic least recently used cache in Rust with fixed
+      capacity, get, and put operations that are constant time on average.
+    pause_after: 2.0
 
   - text: >
-      One more - how would you design a rate limiter for a high-throughput
-      API, and what trade-offs would you consider between a token bucket
-      and a sliding window approach?
-    pause_after: 6.0
+      Explain the invariant connecting the hash map to the recency ordering, and make sure
+      updating an existing key does not allocate an unnecessary second entry.
+    pause_after: 2.5
 
-  - text: "Great. Do you have any questions for me before we wrap up?"
+  - text: >
+      What ownership strategy would you choose to keep the implementation safe, and what
+      CPU and memory trade-offs does that choice introduce?
+    pause_after: 12.0
+
+  # Debugging/refactoring question: should return corrected, well-commented async code.
+  - text: >
+      A Tokio request handler locks a shared mutex, reads an item, awaits an HTTP call while
+      still holding the mutex guard, and then updates the same map. Explain why this causes
+      latency spikes or deadlocks, rewrite the handler so no lock is held across await, and
+      mention when a concurrent map or an actor would be a better design.
+    pause_after: 12.0
+
+  # Multi-stage control/data flow: should trigger the prompt's automatic Mermaid diagram.
+  - text: >
+      Design a bounded asynchronous job pipeline in Rust with ingestion, validation, worker
+      fan-out, retries with exponential backoff, a dead-letter queue, and graceful shutdown.
+      Show how backpressure and cancellation propagate through the stages, then provide a
+      compact Tokio implementation skeleton and explain the failure-handling trade-offs.
+    pause_after: 14.0
+
+  # Streaming/escaping coverage: likely answer contains code fences, escaped newlines, and
+  # state retained across chunks; useful for watching partial Markdown stabilize.
+  - text: >
+      Implement an incremental UTF-8 line decoder in Rust. Input arrives as arbitrary byte
+      chunks that may split a multibyte character or a carriage-return line-feed delimiter across
+      chunk boundaries. Return complete lines as soon as possible, retain only the minimal
+      unfinished suffix, report invalid UTF-8 clearly, and analyze amortized time and space.
+    pause_after: 12.0
+
+  # Graph algorithm: another legitimate diagram candidate, plus deterministic output.
+  - text: >
+      Given a set of build targets and directed dependency edges, write Rust code that
+      returns a deterministic build order or a useful cycle error. Explain the algorithm,
+      prove why it detects every cycle, state the complexity, and show one test containing
+      disconnected components and one containing a cycle.
+    pause_after: 12.0
+
+  # Context statement plus two short follow-ups: tests that non-question setup is retained
+  # and closely timed parts are reconstructed as one complete question.
+  - text: >
+      For the final exercise, assume a high-throughput service receives events in timestamp
+      order and each customer can have millions of events.
+    pause_after: 2.0
+
+  - text: >
+      Implement a streaming aggregator in Rust that emits the rolling five-minute maximum
+      for each customer without storing the full history.
+    pause_after: 2.0
+
+  - text: >
+      How would you bound memory for inactive customers, and how would your design change if
+      events could arrive up to thirty seconds late?
+    pause_after: 12.0
+
+  # Not a coding question: verifies the answer prompt remains concise outside code paths.
+  - text: >
+      Briefly tell me about a production incident where observability changed your initial
+      diagnosis, what signal was decisive, and what you changed afterward.
+    pause_after: 10.0
+
+  # Pure closing/logistics should be ignored by question extraction.
+  - text: "Thanks, that covers everything on my side. We can stop the interview here."
     pause_after: 4.0
