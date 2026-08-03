@@ -191,6 +191,199 @@ struct InterviewAnswerDelta<'a> {
     delta: &'a str,
 }
 
+#[derive(Clone, Serialize)]
+struct InterviewQuestionDetected<'a> {
+    request_id: &'a str,
+    question: &'a str,
+}
+
+#[derive(Debug, PartialEq)]
+enum PartialJsonField {
+    Missing,
+    Null { end: usize },
+    InProgress(String),
+    Complete { value: String, end: usize },
+}
+
+/// Incrementally decodes the two ordered string fields in the Extract & Answer JSON
+/// response. It reparses the small accumulated response on each provider delta, but only
+/// emits newly decoded answer bytes. This keeps JSON escaping (including split Unicode
+/// escapes) out of the UI while preserving the final strict-JSON validation path.
+#[derive(Default)]
+struct ExtractAnswerStreamParser {
+    raw: String,
+    question_end: Option<usize>,
+    question_emitted: bool,
+    emitted_answer_bytes: usize,
+}
+
+#[derive(Debug, PartialEq)]
+enum ExtractAnswerProgress {
+    Question(String),
+    AnswerDelta(String),
+}
+
+impl ExtractAnswerStreamParser {
+    fn push(&mut self, delta: &str) -> Vec<ExtractAnswerProgress> {
+        self.raw.push_str(delta);
+        let mut progress = Vec::new();
+
+        if self.question_end.is_none() {
+            match parse_partial_json_field(&self.raw, "question", 0) {
+                PartialJsonField::Complete { value, end } => {
+                    self.question_end = Some(end);
+                    if !value.trim().is_empty() {
+                        self.question_emitted = true;
+                        progress.push(ExtractAnswerProgress::Question(value));
+                    }
+                }
+                PartialJsonField::Null { end } => self.question_end = Some(end),
+                PartialJsonField::Missing | PartialJsonField::InProgress(_) => {}
+            }
+        }
+
+        if self.question_emitted {
+            let answer =
+                match parse_partial_json_field(&self.raw, "answer", self.question_end.unwrap_or(0))
+                {
+                    PartialJsonField::InProgress(value)
+                    | PartialJsonField::Complete { value, .. } => Some(value),
+                    PartialJsonField::Missing | PartialJsonField::Null { .. } => None,
+                };
+
+            if let Some(answer) = answer {
+                if answer.len() > self.emitted_answer_bytes
+                    && answer.is_char_boundary(self.emitted_answer_bytes)
+                {
+                    progress.push(ExtractAnswerProgress::AnswerDelta(
+                        answer[self.emitted_answer_bytes..].to_string(),
+                    ));
+                    self.emitted_answer_bytes = answer.len();
+                }
+            }
+        }
+
+        progress
+    }
+}
+
+fn parse_partial_json_field(source: &str, key: &str, search_from: usize) -> PartialJsonField {
+    let Some(relative_key_start) = source[search_from..].find(&format!("\"{key}\"")) else {
+        return PartialJsonField::Missing;
+    };
+    let key_start = search_from + relative_key_start;
+    let after_key = key_start + key.len() + 2;
+    let Some(relative_colon) = source[after_key..].find(':') else {
+        return PartialJsonField::Missing;
+    };
+    let value_start = after_key + relative_colon + 1;
+    let value = source[value_start..].trim_start();
+    let whitespace_bytes = source[value_start..].len() - value.len();
+    let absolute_value_start = value_start + whitespace_bytes;
+
+    if value.starts_with("null") {
+        return PartialJsonField::Null {
+            end: absolute_value_start + 4,
+        };
+    }
+    let Some(encoded) = value.strip_prefix('"') else {
+        return PartialJsonField::Missing;
+    };
+
+    let (decoded, consumed, complete) = decode_partial_json_string(encoded);
+    if complete {
+        PartialJsonField::Complete {
+            value: decoded,
+            end: absolute_value_start + 1 + consumed,
+        }
+    } else {
+        PartialJsonField::InProgress(decoded)
+    }
+}
+
+/// Returns decoded text, encoded bytes consumed (including the closing quote when
+/// complete), and whether the JSON string is closed. Incomplete escape sequences are
+/// withheld until a later chunk completes them.
+fn decode_partial_json_string(encoded: &str) -> (String, usize, bool) {
+    let mut decoded = String::new();
+    let mut chars = encoded.char_indices().peekable();
+
+    while let Some((index, character)) = chars.next() {
+        match character {
+            '"' => return (decoded, index + 1, true),
+            '\\' => {
+                let Some((_, escaped)) = chars.next() else {
+                    return (decoded, index, false);
+                };
+                match escaped {
+                    '"' => decoded.push('"'),
+                    '\\' => decoded.push('\\'),
+                    '/' => decoded.push('/'),
+                    'b' => decoded.push('\u{0008}'),
+                    'f' => decoded.push('\u{000c}'),
+                    'n' => decoded.push('\n'),
+                    'r' => decoded.push('\r'),
+                    't' => decoded.push('\t'),
+                    'u' => {
+                        let mut digits = String::with_capacity(4);
+                        for _ in 0..4 {
+                            let Some((_, digit)) = chars.next() else {
+                                return (decoded, index, false);
+                            };
+                            digits.push(digit);
+                        }
+                        let Ok(code_unit) = u16::from_str_radix(&digits, 16) else {
+                            decoded.push(char::REPLACEMENT_CHARACTER);
+                            continue;
+                        };
+
+                        if (0xD800..=0xDBFF).contains(&code_unit) {
+                            let mut lookahead = chars.clone();
+                            let Some((_, '\\')) = lookahead.next() else {
+                                return (decoded, index, false);
+                            };
+                            let Some((_, 'u')) = lookahead.next() else {
+                                decoded.push(char::REPLACEMENT_CHARACTER);
+                                continue;
+                            };
+                            let mut low_digits = String::with_capacity(4);
+                            for _ in 0..4 {
+                                let Some((_, digit)) = lookahead.next() else {
+                                    return (decoded, index, false);
+                                };
+                                low_digits.push(digit);
+                            }
+                            let Ok(low) = u16::from_str_radix(&low_digits, 16) else {
+                                decoded.push(char::REPLACEMENT_CHARACTER);
+                                continue;
+                            };
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                decoded.push(char::REPLACEMENT_CHARACTER);
+                                continue;
+                            }
+                            chars = lookahead;
+                            let scalar = 0x10000
+                                + (((code_unit as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                            decoded.push(
+                                char::from_u32(scalar).unwrap_or(char::REPLACEMENT_CHARACTER),
+                            );
+                        } else {
+                            decoded.push(
+                                char::from_u32(code_unit as u32)
+                                    .unwrap_or(char::REPLACEMENT_CHARACTER),
+                            );
+                        }
+                    }
+                    _ => decoded.push(char::REPLACEMENT_CHARACTER),
+                }
+            }
+            value => decoded.push(value),
+        }
+    }
+
+    (decoded, encoded.len(), false)
+}
+
 #[derive(Debug, Deserialize)]
 struct AskLlmResponse {
     question: Option<String>,
@@ -328,6 +521,52 @@ mod parse_questions_response_tests {
         let parsed = parse_extract_and_answer_response(raw).expect("should parse");
         assert!(parsed.question.unwrap().contains("trade-offs"));
         assert!(parsed.answer.unwrap().contains("token bucket"));
+    }
+
+    #[test]
+    fn streams_question_then_decoded_answer_without_json_syntax() {
+        let mut parser = ExtractAnswerStreamParser::default();
+        assert_eq!(
+            parser.push(
+                r#"```json
+{"question":"Design an LRU cache","ans"#
+            ),
+            vec![ExtractAnswerProgress::Question(
+                "Design an LRU cache".to_string()
+            )]
+        );
+
+        assert_eq!(
+            parser.push(r#"wer":"Use a map.\nThen evict "#),
+            vec![ExtractAnswerProgress::AnswerDelta(
+                "Use a map.\nThen evict ".to_string()
+            )]
+        );
+        assert_eq!(
+            parser.push(
+                r#"the least recently used entry."}
+```"#
+            ),
+            vec![ExtractAnswerProgress::AnswerDelta(
+                "the least recently used entry.".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn withholds_split_unicode_escape_until_complete() {
+        let mut parser = ExtractAnswerStreamParser::default();
+        assert_eq!(
+            parser.push(r#"{"question":"Q","answer":"Launch \uD83D"#),
+            vec![
+                ExtractAnswerProgress::Question("Q".to_string()),
+                ExtractAnswerProgress::AnswerDelta("Launch ".to_string()),
+            ]
+        );
+        assert_eq!(
+            parser.push(r#"\uDE80"}"#),
+            vec![ExtractAnswerProgress::AnswerDelta("🚀".to_string())]
+        );
     }
 
     #[test]
@@ -808,6 +1047,7 @@ pub async fn extract_interview_questions<R: Runtime>(
 pub async fn extract_and_answer_interview_question<R: Runtime>(
     app: AppHandle<R>,
     state: tauri::State<'_, AppState>,
+    request_id: Option<String>,
     transcript_text: String,
     pending_questions: Vec<String>,
     role_prompt: Option<String>,
@@ -883,22 +1123,66 @@ pub async fn extract_and_answer_interview_question<R: Runtime>(
     let (resolved, model_name) = resolve_interview_llm_config(pool).await?;
     let app_data_dir = app.path().app_data_dir().ok();
     let client = Client::new();
-    let raw = generate_summary(
-        &client,
-        &resolved.provider,
-        &model_name,
-        &resolved.api_key,
-        &system_prompt,
-        &user_prompt,
-        resolved.ollama_endpoint.as_deref(),
-        resolved.custom_openai_endpoint.as_deref(),
-        resolved.custom_openai_max_tokens,
-        resolved.custom_openai_temperature,
-        resolved.custom_openai_top_p,
-        app_data_dir.as_ref(),
-        None,
-    )
-    .await?;
+    let raw = if let Some(request_id) = request_id.as_deref() {
+        let event_app = app.clone();
+        let mut parser = ExtractAnswerStreamParser::default();
+        generate_summary_streaming(
+            &client,
+            &resolved.provider,
+            &model_name,
+            &resolved.api_key,
+            &system_prompt,
+            &user_prompt,
+            resolved.ollama_endpoint.as_deref(),
+            resolved.custom_openai_endpoint.as_deref(),
+            resolved.custom_openai_max_tokens,
+            resolved.custom_openai_temperature,
+            resolved.custom_openai_top_p,
+            app_data_dir.as_ref(),
+            None,
+            |delta| {
+                for progress in parser.push(delta) {
+                    let result = match &progress {
+                        ExtractAnswerProgress::Question(question) => event_app.emit(
+                            "interview-question-detected",
+                            InterviewQuestionDetected {
+                                request_id,
+                                question,
+                            },
+                        ),
+                        ExtractAnswerProgress::AnswerDelta(answer_delta) => event_app.emit(
+                            "interview-answer-delta",
+                            InterviewAnswerDelta {
+                                request_id,
+                                delta: answer_delta,
+                            },
+                        ),
+                    };
+                    if let Err(error) = result {
+                        log::warn!("Failed to emit Extract & Answer progress: {error}");
+                    }
+                }
+            },
+        )
+        .await?
+    } else {
+        generate_summary(
+            &client,
+            &resolved.provider,
+            &model_name,
+            &resolved.api_key,
+            &system_prompt,
+            &user_prompt,
+            resolved.ollama_endpoint.as_deref(),
+            resolved.custom_openai_endpoint.as_deref(),
+            resolved.custom_openai_max_tokens,
+            resolved.custom_openai_temperature,
+            resolved.custom_openai_top_p,
+            app_data_dir.as_ref(),
+            None,
+        )
+        .await?
+    };
 
     log::info!(
         "[extract_and_answer_interview_question] Raw model response:\n{}",

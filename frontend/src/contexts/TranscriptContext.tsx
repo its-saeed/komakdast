@@ -47,6 +47,11 @@ interface InterviewAnswerDelta {
   delta: string;
 }
 
+interface InterviewQuestionDetected {
+  request_id: string;
+  question: string;
+}
+
 // Once accumulated unsummarized raw transcript text crosses this size, the older portion
 // is folded into a rolling summary in the background so Ask/screenshot context (and,
 // later, the Interview Recap) doesn't rely on blindly truncating a long transcript.
@@ -93,6 +98,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
   const [isExtracting, setIsExtracting] = useState(false);
   const isExtractingRef = useRef<boolean>(false);
   const answerStreamTargetsRef = useRef(new Map<string, string>());
+  const extractAnswerRequestsRef = useRef(new Set<string>());
   const pendingAnswerDeltasRef = useRef(new Map<string, string>());
   const answerDeltaFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -108,7 +114,8 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
   // Batch token events so a fast provider cannot force React to re-render once per token.
   // Request IDs keep concurrent/stale streams from ever writing into the wrong card.
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    let unlistenAnswer: (() => void) | undefined;
+    let unlistenQuestion: (() => void) | undefined;
 
     void listen<InterviewAnswerDelta>('interview-answer-delta', event => {
       const { request_id: requestId, delta } = event.payload;
@@ -135,11 +142,46 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         }));
       }, 40);
     }).then(dispose => {
-      unlisten = dispose;
+      unlistenAnswer = dispose;
+    });
+
+    void listen<InterviewQuestionDetected>('interview-question-detected', event => {
+      const { request_id: requestId, question } = event.payload;
+      if (!extractAnswerRequestsRef.current.has(requestId) || !question.trim()) return;
+
+      const now = Date.now();
+      const merged = mergeDetectedItems(
+        detectedQuestionsRef.current,
+        [{ text: question, updates: null }],
+        {
+          now,
+          attentionWindowMs: QUESTION_ATTENTION_WINDOW_MS,
+          recentDuplicateWindowMs: RECENT_DUPLICATE_WINDOW_MS,
+          maxHistory: MAX_QUESTION_HISTORY,
+          createId: () => `dq-${now}-${Math.random().toString(36).slice(2, 8)}`,
+        }
+      );
+      const target = merged.find(candidate => candidate.updatedAt === now)
+        ?? merged.find(candidate => areQuestionsSimilar(candidate.text, question));
+      if (!target) return;
+
+      answerStreamTargetsRef.current.set(requestId, target.id);
+      const streamingQuestions = merged.map(candidate => candidate.id === target.id ? {
+        ...candidate,
+        text: question,
+        status: 'answering' as const,
+        answer: '',
+        updatedAt: now,
+      } : candidate);
+      detectedQuestionsRef.current = streamingQuestions;
+      setDetectedQuestions(streamingQuestions);
+    }).then(dispose => {
+      unlistenQuestion = dispose;
     });
 
     return () => {
-      unlisten?.();
+      unlistenAnswer?.();
+      unlistenQuestion?.();
       if (answerDeltaFlushTimerRef.current) clearTimeout(answerDeltaFlushTimerRef.current);
     };
   }, []);
@@ -879,11 +921,14 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     const pendingQuestions = detectedQuestionsRef.current
       .filter(question => question.status === 'pending')
       .map(question => question.text);
+    const requestId = `extract-answer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
     isExtractingRef.current = true;
+    extractAnswerRequestsRef.current.add(requestId);
     setIsExtracting(true);
     try {
       const result = await invoke<InterviewAnswerResult | null>('extract_and_answer_interview_question', {
+        requestId,
         transcriptText: windowText,
         pendingQuestions,
         rolePrompt,
@@ -899,19 +944,29 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       }
 
       const now = Date.now();
-      const mergedQuestions = mergeDetectedItems(
-        detectedQuestionsRef.current,
-        [{ text: result.question_context, updates: null }],
-        {
-          now,
-          attentionWindowMs: QUESTION_ATTENTION_WINDOW_MS,
-          recentDuplicateWindowMs: RECENT_DUPLICATE_WINDOW_MS,
-          maxHistory: MAX_QUESTION_HISTORY,
-          createId: () => `dq-${now}-${Math.random().toString(36).slice(2, 8)}`,
-        }
+      let mergedQuestions = detectedQuestionsRef.current;
+      let target = mergedQuestions.find(
+        question => question.id === answerStreamTargetsRef.current.get(requestId)
       );
-      const target = mergedQuestions.find(question => question.updatedAt === now)
-        ?? mergedQuestions.find(question => areQuestionsSimilar(question.text, result.question_context));
+
+      // Built-in AI currently produces one final chunk, and an unusually formatted remote
+      // response may not expose the question early. Preserve the old final-response merge as
+      // a fallback so streaming never reduces extraction reliability.
+      if (!target) {
+        mergedQuestions = mergeDetectedItems(
+          mergedQuestions,
+          [{ text: result.question_context, updates: null }],
+          {
+            now,
+            attentionWindowMs: QUESTION_ATTENTION_WINDOW_MS,
+            recentDuplicateWindowMs: RECENT_DUPLICATE_WINDOW_MS,
+            maxHistory: MAX_QUESTION_HISTORY,
+            createId: () => `dq-${now}-${Math.random().toString(36).slice(2, 8)}`,
+          }
+        );
+        target = mergedQuestions.find(question => question.updatedAt === now)
+          ?? mergedQuestions.find(question => areQuestionsSimilar(question.text, result.question_context));
+      }
 
       if (!target) {
         throw new Error('The extracted question could not be added to the interview feed.');
@@ -933,7 +988,20 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       const message = error instanceof Error ? error.message : String(error);
       console.error('Failed to extract and answer question:', message);
       toast.error(message || 'Failed to extract and answer the question.');
+      const targetId = answerStreamTargetsRef.current.get(requestId);
+      if (targetId) {
+        const recoverableQuestions = detectedQuestionsRef.current.map(question => (
+          question.id === targetId
+            ? { ...question, status: 'pending' as const, answer: undefined, updatedAt: Date.now() }
+            : question
+        ));
+        detectedQuestionsRef.current = recoverableQuestions;
+        setDetectedQuestions(recoverableQuestions);
+      }
     } finally {
+      extractAnswerRequestsRef.current.delete(requestId);
+      answerStreamTargetsRef.current.delete(requestId);
+      pendingAnswerDeltasRef.current.delete(requestId);
       isExtractingRef.current = false;
       setIsExtracting(false);
     }
