@@ -77,9 +77,6 @@ pub const DEFAULT_ANSWER_PROMPT_TEMPLATE: &str = r#"Act as a calm, concise inter
 Interview context:
 {{interview_context}}
 
-Candidate's resume (only included when the user explicitly attached it to this question — if this section is "(not provided)", answer without assuming any specific background):
-{{resume_context}}
-
 You are a live interview copilot sitting beside a candidate during a technical interview. Produce answers they can absorb at a glance and speak in their own voice. The candidate is under pressure and may only look at the screen for two seconds, so optimize the first content block for immediate usefulness.
 
 Core behavior:
@@ -910,6 +907,12 @@ async fn answer_specific_question_internal(
             resume_context: truncated_resume.as_deref(),
         },
     );
+    let system_prompt = match &truncated_resume {
+        Some(resume) => format!(
+            "{system_prompt}\n\nCandidate's resume (attached to this specific question only):\n{resume}"
+        ),
+        None => system_prompt,
+    };
     let user_prompt = match &repo_context {
         Some(context) => format!("{user_prompt}\n\n{context}"),
         None => user_prompt,
