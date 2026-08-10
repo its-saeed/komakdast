@@ -666,6 +666,7 @@ pub fn run() {
             api::api_save_model_config,
             api::api_get_interview_settings,
             api::api_save_interview_settings,
+            api::select_and_read_resume_file,
             api::api_get_interview_prompt_defaults,
             api::api_list_interview_roles,
             api::api_create_interview_role,

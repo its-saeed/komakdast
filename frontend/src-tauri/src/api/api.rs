@@ -606,6 +606,8 @@ pub async fn api_save_interview_settings<R: Runtime>(
     clipboard_watch_enabled: bool,
     extraction_prompt: Option<String>,
     answer_prompt: Option<String>,
+    resume_file_name: Option<String>,
+    resume_content: Option<String>,
 ) -> Result<serde_json::Value, String> {
     crate::summary::interview_commands::validate_prompt_template(extraction_prompt.as_deref())?;
     crate::summary::interview_commands::validate_prompt_template(answer_prompt.as_deref())?;
@@ -625,11 +627,72 @@ pub async fn api_save_interview_settings<R: Runtime>(
         clipboard_watch_enabled,
         extraction_prompt.as_deref(),
         answer_prompt.as_deref(),
+        resume_file_name.as_deref(),
+        resume_content.as_deref(),
     )
     .await
     .map_err(|e| e.to_string())?;
 
     Ok(serde_json::json!({ "status": "success" }))
+}
+
+/// Resume file read by `select_and_read_resume_file`, returned to the frontend without
+/// being persisted - the Settings UI decides whether to save it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ResumeFileInfo {
+    pub file_name: String,
+    pub content: String,
+}
+
+const MAX_RESUME_FILE_BYTES: u64 = 200 * 1024;
+
+/// Opens a native file dialog filtered to Markdown files and reads the selection as plain
+/// UTF-8 text. Mirrors `select_and_validate_audio_command` in `audio/import.rs`. Returns
+/// `Ok(None)` if the user cancels the dialog.
+#[tauri::command]
+pub async fn select_and_read_resume_file<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<Option<ResumeFileInfo>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let app_clone = app.clone();
+    let file_path = tokio::task::spawn_blocking(move || {
+        app_clone
+            .dialog()
+            .file()
+            .add_filter("Markdown Files", &["md"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| format!("File dialog task failed: {}", e))?;
+
+    let Some(path) = file_path else {
+        return Ok(None);
+    };
+
+    let path_str = path.to_string();
+    let path = std::path::Path::new(&path_str);
+
+    let metadata = std::fs::metadata(path).map_err(|e| format!("Failed to read file: {}", e))?;
+    if metadata.len() > MAX_RESUME_FILE_BYTES {
+        return Err(format!(
+            "Resume file is too large ({} KB). Maximum size is {} KB.",
+            metadata.len() / 1024,
+            MAX_RESUME_FILE_BYTES / 1024
+        ));
+    }
+
+    let content = std::fs::read_to_string(path).map_err(|_| {
+        "Couldn't read file as text. Please select a plain-text Markdown (.md) file.".to_string()
+    })?;
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("resume.md")
+        .to_string();
+
+    Ok(Some(ResumeFileInfo { file_name, content }))
 }
 
 #[tauri::command]
