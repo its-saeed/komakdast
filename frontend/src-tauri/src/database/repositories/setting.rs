@@ -359,7 +359,8 @@ impl SettingsRepository {
             SELECT interviewSystemPrompt, interviewUseSummaryModel, interviewProvider, interviewModel,
                    interviewVisionUseInterviewModel, interviewVisionProvider, interviewVisionModel,
                    interviewExtractionUseInterviewModel, interviewExtractionProvider, interviewExtractionModel,
-                   interviewClipboardWatchEnabled, interviewExtractionPrompt, interviewAnswerPrompt
+                   interviewClipboardWatchEnabled, interviewExtractionPrompt, interviewAnswerPrompt,
+                   interviewResumeFileName, interviewResumeContent
             FROM settings
             WHERE id = '1'
             LIMIT 1
@@ -383,6 +384,8 @@ impl SettingsRepository {
                 clipboard_watch_enabled: record.get("interviewClipboardWatchEnabled"),
                 extraction_prompt: record.get("interviewExtractionPrompt"),
                 answer_prompt: record.get("interviewAnswerPrompt"),
+                resume_file_name: record.get("interviewResumeFileName"),
+                resume_content: record.get("interviewResumeContent"),
             }),
             None => Ok(InterviewSettings::default()),
         }
@@ -405,11 +408,13 @@ impl SettingsRepository {
         clipboard_watch_enabled: bool,
         extraction_prompt: Option<&str>,
         answer_prompt: Option<&str>,
+        resume_file_name: Option<&str>,
+        resume_content: Option<&str>,
     ) -> std::result::Result<(), sqlx::Error> {
         sqlx::query(
             r#"
-            INSERT INTO settings (id, provider, model, whisperModel, interviewSystemPrompt, interviewUseSummaryModel, interviewProvider, interviewModel, interviewVisionUseInterviewModel, interviewVisionProvider, interviewVisionModel, interviewExtractionUseInterviewModel, interviewExtractionProvider, interviewExtractionModel, interviewClipboardWatchEnabled, interviewExtractionPrompt, interviewAnswerPrompt)
-            VALUES ('1', 'openai', 'gpt-4o', 'large-v3', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            INSERT INTO settings (id, provider, model, whisperModel, interviewSystemPrompt, interviewUseSummaryModel, interviewProvider, interviewModel, interviewVisionUseInterviewModel, interviewVisionProvider, interviewVisionModel, interviewExtractionUseInterviewModel, interviewExtractionProvider, interviewExtractionModel, interviewClipboardWatchEnabled, interviewExtractionPrompt, interviewAnswerPrompt, interviewResumeFileName, interviewResumeContent)
+            VALUES ('1', 'openai', 'gpt-4o', 'large-v3', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
             ON CONFLICT(id) DO UPDATE SET
                 interviewSystemPrompt = excluded.interviewSystemPrompt,
                 interviewUseSummaryModel = excluded.interviewUseSummaryModel,
@@ -423,7 +428,9 @@ impl SettingsRepository {
                 interviewExtractionModel = excluded.interviewExtractionModel,
                 interviewClipboardWatchEnabled = excluded.interviewClipboardWatchEnabled,
                 interviewExtractionPrompt = excluded.interviewExtractionPrompt,
-                interviewAnswerPrompt = excluded.interviewAnswerPrompt
+                interviewAnswerPrompt = excluded.interviewAnswerPrompt,
+                interviewResumeFileName = excluded.interviewResumeFileName,
+                interviewResumeContent = excluded.interviewResumeContent
             "#,
         )
         .bind(system_prompt)
@@ -439,6 +446,8 @@ impl SettingsRepository {
         .bind(clipboard_watch_enabled)
         .bind(extraction_prompt)
         .bind(answer_prompt)
+        .bind(resume_file_name)
+        .bind(resume_content)
         .execute(pool)
         .await?;
 
@@ -467,6 +476,10 @@ pub struct InterviewSettings {
     pub extraction_prompt: Option<String>,
     #[serde(default)]
     pub answer_prompt: Option<String>,
+    #[serde(default)]
+    pub resume_file_name: Option<String>,
+    #[serde(default)]
+    pub resume_content: Option<String>,
 }
 
 impl Default for InterviewSettings {
@@ -485,6 +498,8 @@ impl Default for InterviewSettings {
             clipboard_watch_enabled: false,
             extraction_prompt: None,
             answer_prompt: None,
+            resume_file_name: None,
+            resume_content: None,
         }
     }
 }
