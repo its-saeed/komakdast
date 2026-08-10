@@ -2,17 +2,18 @@
 
 Date: 2026-08-10
 Status: Approved for planning
+Revision: simplified — per-question opt-in instead of always-on session context (see "Revision History")
 
 ## Problem
 
-Ask/live-detection/screenshot answers currently have no knowledge of the candidate's actual background. The user wants to attach their resume/CV so answers can be personalized (e.g. reference real experience) without doing this manually every time.
+Ask/live-detection/screenshot answers currently have no knowledge of the candidate's actual background. The user wants to attach their resume/CV so a specific answer can be personalized (e.g. reference real experience) on demand, without an always-on injection into every answer.
 
 ## Scope
 
 - Plain-text `.md` resume upload only. No PDF/DOCX parsing (no parsing crate exists in the repo today; adding one is out of scope).
-- Exactly one resume at a time (not a saved list of named presets like Roles).
-- Resume is global by default, with a per-session, one-time override.
-- Resume text is auto-injected as context into every existing interview-answer LLM call (Ask, live question detection, screenshot Q&A). No new standalone "ask about my resume" UI.
+- Exactly one resume at a time, managed globally in Settings (not a saved list of named presets like Roles).
+- Resume is **opt-in per question**: attaching it is an explicit action on a specific detected question, not automatic context on every LLM call.
+- Only the Live Question Detection flow (`DetectedQuestionsList.tsx`) gets the attach action. Ask and Screenshot Q&A are untouched in this iteration.
 
 ## Data & Storage
 
@@ -39,9 +40,7 @@ A new Tauri command, mirroring the existing `select_and_validate_audio_command` 
 - Reads the selected file as UTF-8 text (`std::fs::read_to_string`).
 - Rejects: non-UTF-8 content, files over ~200KB.
 - Returns `{ file_name: String, content: String }` to the frontend.
-- Does **not** persist anything itself — callers (Settings save handler, or New Interview dialog session state) decide what to do with the result.
-
-This single command is reused by both the Settings upload button and the New Interview dialog's session-only swap.
+- Does **not** persist anything itself — the Settings save handler decides what to do with the result.
 
 ## UI Flow
 
@@ -52,21 +51,17 @@ New "Resume" subsection alongside existing role/model settings:
 - "Upload" → file dialog → read → `api_save_interview_settings` with the new content, persisting as the global default.
 - "Remove" → saves with both resume fields cleared to `null`.
 
-### New Interview dialog
+This is the *only* place a resume is set or changed. There is no per-session resume selection and no New Interview dialog changes.
 
-Alongside the existing Role / session-context / capture-target controls:
-- On open, shows the currently saved default resume (filename) from `api_get_interview_settings`.
-- "Attach different resume" uploads a `.md` for **this session only** — updates local dialog state, does not touch the saved settings row.
-- A clear/"don't use a resume this session" action is available.
-- On Start, the resolved resume text (session override if picked, else the saved default) is stored on `InterviewSessionContext` as new fields: `resumeText: string | null`, `resumeFileName: string | null`.
+### Live Question Detection — per-question attach
 
-### Live session badge
+Each pending question card in [DetectedQuestionsList.tsx](frontend/src/components/DetectedQuestionsList.tsx) currently has a single click-to-answer action (`answer_detected_question`). This gets a small split control:
+- Primary click → existing "Answer" behavior, unchanged.
+- Dropdown trigger (chevron/paperclip icon) → opens a menu with one item for now: **"Answer with Resume"**.
 
-Small badge near the existing `RepoStatusStrip`, e.g. "Resume: john_resume.md", with a "detach" action that clears `resumeText`/`resumeFileName` in session context for the rest of the recording. Session-scoped only (no DB write), consistent with how `defaultCaptureTargetId` is mutated independently today.
+Clicking "Answer with Resume" answers *that specific question* immediately — one click does both attach and answer, matching the existing click-to-answer interaction, just with an added context source. It reads the saved global resume (`api_get_interview_settings`) at click time and passes it into the answer call for that question only. No badge, no session-level state, no persistence of "resume was used" beyond the one call.
 
-### Threading into answers
-
-`InterviewSessionContext.resumeText` is read at the same call sites as `rolePrompt`/`sessionContext` and passed as a new `resume_context: Option<String>` param into every interview-answer command: `ask_interview_question`, `extract_interview_questions`, `answer_detected_question`, `extract_and_answer_screenshot_question`, `extract_and_answer_interview_question`, `stream_answer_detected_question`. Same call sites, one additional param — no new plumbing pattern.
+If no resume is saved in Settings, "Answer with Resume" is disabled (or omitted from the menu) — no silent no-op.
 
 ## Prompt Injection
 
@@ -74,19 +69,19 @@ Follows the existing `fetch_repo_context` / `{{repository_context}}` pattern in 
 - Add `resume_context: String` to `PromptTemplateValues`.
 - Add `{{resume_context}}` to `PROMPT_PLACEHOLDERS`.
 - Wire it into the default answer prompt template, e.g. "Candidate's resume:\n{{resume_context}}".
-- Backend commands accept the already-resolved `resume_context: Option<String>` from the frontend (no extra DB read on the answer hot path, mirroring how `role_prompt`/`session_context` work today).
+- `answer_detected_question` and `stream_answer_detected_question` gain a new optional param `resume_context: Option<String>`, supplied by the frontend only when "Answer with Resume" was the trigger. All other interview-answer commands (`ask_interview_question`, `extract_interview_questions`, `extract_and_answer_screenshot_question`, `extract_and_answer_interview_question`) are unchanged and never receive this param.
 - `None`/empty resolves the placeholder to an empty string — fail-open, never blocks an answer.
 
 ## Truncation
 
-Resume text is capped at ~8,000 characters (~2K tokens) before injection, applied uniformly at every splice point, to bound token-budget growth across every Ask/detection/screenshot call regardless of source file length. Truncation is silent — same fail-open philosophy as repo context; no user-facing error.
+Resume text is capped at ~8,000 characters (~2K tokens) before injection. Since injection is now per-click rather than always-on, this only affects the "Answer with Resume" call path, but the cap is still applied to bound a single call's token budget regardless of source file length. Truncation is silent — no user-facing error.
 
 ## Error Handling
 
-- Dialog cancelled → no-op, prior state untouched.
+- Dialog cancelled (Settings upload) → no-op, prior state untouched.
 - Non-`.md` file → filtered at the OS dialog level (`add_filter`); UTF-8 read-failure guard as a backstop → toast "Couldn't read file as text."
 - File over 200KB → rejected before read, toast shown, nothing saved.
-- Missing/cleared resume at answer time → template placeholder resolves to empty string; no special-cased error path in the LLM call chain.
+- "Answer with Resume" clicked with no resume saved → control is disabled/hidden rather than silently answering without resume.
 
 ## Testing
 
@@ -96,14 +91,20 @@ Resume text is capped at ~8,000 characters (~2K tokens) before injection, applie
 - `get_interview_settings` / `save_interview_settings` round-trip with the two new columns.
 
 **Manual verification** (repo convention — no automated frontend test suite):
-- Upload a small `.md` resume containing a distinctive fact; ask a question in a live session; confirm the answer reflects it.
-- Confirm the New Interview dialog's session swap does not persist to Settings.
-- Confirm Remove in Settings clears the saved default.
-- Confirm the live badge appears/detaches correctly and detaching doesn't touch the DB.
+- Upload a small `.md` resume containing a distinctive fact in Settings.
+- In a live session with a detected question pending, click "Answer with Resume" and confirm the answer reflects the resume fact; confirm the plain "Answer" click does not.
+- Confirm "Answer with Resume" is disabled/hidden when no resume is saved.
+- Confirm Remove in Settings clears the saved default and disables the menu item accordingly.
 
 ## Out of Scope
 
 - PDF/DOCX parsing.
 - Multiple saved/named resumes.
 - Per-Role resume association.
-- Standalone "ask about my resume" Q&A UI outside the interview-answer flows.
+- Resume support in Ask or Screenshot Q&A flows.
+- Any session-scoped or always-on resume context (superseded by this revision).
+
+## Revision History
+
+- 2026-08-10 (initial): always-on session-scoped resume, injected into every Ask/detection/screenshot call, with New Interview dialog swap and live badge.
+- 2026-08-10 (this revision): simplified to a per-question, explicit "Answer with Resume" action on Live Question Detection cards only. Settings/storage design unchanged; session-level and always-on injection pieces removed.
