@@ -1,9 +1,16 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ChevronDown, ChevronUp, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Loader2, Paperclip, RefreshCw, Sparkles, X } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
 import { useTranscripts } from '@/contexts/TranscriptContext';
 import { AiAnswerCard, AiAnswerOverlayButton } from '@/components/AiAnswerCard';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import type { DetectedQuestion } from '@/types';
 
 interface DetectedQuestionsListProps {
@@ -33,6 +40,14 @@ function CountdownBadge({ attentionUntil }: { attentionUntil: number }) {
 
 export function DetectedQuestionsList({ questions }: DetectedQuestionsListProps) {
   const { detectedQuestions, answerDetectedQuestion, dismissDetectedQuestion } = useTranscripts();
+  const [resumeContent, setResumeContent] = useState<string | null>(null);
+
+  useEffect(() => {
+    invoke<{ resume_content: string | null }>('api_get_interview_settings')
+      .then((settings) => setResumeContent(settings.resume_content ?? null))
+      .catch((error) => console.error('Failed to load resume setting:', error));
+  }, []);
+
   const visibleQuestions = questions ?? detectedQuestions;
   const newestAnsweredId = visibleQuestions.find(question => Boolean(question.answer))?.id ?? null;
   const [expandedAnswerId, setExpandedAnswerId] = useState<string | null>(newestAnsweredId);
@@ -113,15 +128,37 @@ export function DetectedQuestionsList({ questions }: DetectedQuestionsListProps)
                   </span>
                 ) : (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => void answerDetectedQuestion(question.id)}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-md bg-blue-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
-                      aria-label={`Ask AI to answer: ${question.text}`}
-                    >
-                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                      Answer
-                    </button>
+                    <div className="inline-flex h-9 overflow-hidden rounded-md">
+                      <button
+                        type="button"
+                        onClick={() => void answerDetectedQuestion(question.id)}
+                        className="inline-flex h-9 items-center gap-1.5 bg-blue-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+                        aria-label={`Ask AI to answer: ${question.text}`}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        Answer
+                      </button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            className="inline-flex h-9 items-center border-l border-blue-500 bg-blue-600 px-1.5 text-white transition-colors hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+                            aria-label="More answer options"
+                          >
+                            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem
+                            disabled={!resumeContent}
+                            onClick={() => void answerDetectedQuestion(question.id, resumeContent ?? undefined)}
+                          >
+                            <Paperclip className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
+                            Answer with Resume
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
                     <button
                       type="button"
                       onClick={() => dismissDetectedQuestion(question.id)}

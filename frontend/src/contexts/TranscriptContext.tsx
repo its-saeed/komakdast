@@ -32,7 +32,7 @@ interface TranscriptContextType {
   extractAndAnswerNow: () => Promise<void>;
   isExtracting: boolean;
   detectedQuestions: DetectedQuestion[];
-  answerDetectedQuestion: (id: string) => Promise<void>;
+  answerDetectedQuestion: (id: string, resumeContext?: string) => Promise<void>;
   dismissDetectedQuestion: (id: string) => void;
   archiveDetectedQuestion: (id: string) => void;
 }
@@ -850,7 +850,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
 
   // Live question detection: answer a specific detected question directly while preserving
   // the question's original position in the creation-ordered feed.
-  const answerDetectedQuestion = useCallback(async (id: string) => {
+  const answerDetectedQuestion = useCallback(async (id: string, resumeContext?: string) => {
     const target = detectedQuestionsRef.current.find(q => q.id === id);
     if (!target) return;
 
@@ -867,6 +867,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         transcriptContext: buildEffectiveTranscriptText(),
         rolePrompt,
         sessionContext,
+        resumeContext: resumeContext ?? null,
       });
       const answerTranscriptId = appendAiAnswerEntry(result, target.answerTranscriptId);
       setDetectedQuestions(prev => prev.map(q => q.id === id ? {
