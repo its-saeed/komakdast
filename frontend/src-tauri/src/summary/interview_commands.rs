@@ -134,6 +134,17 @@ Formatting:
 - No emoji, horizontal rules, deep nested bullets, or repeated conclusions.
 - The opening must be readable in about two seconds. Keep explanatory prose scannable in under 30 seconds; code length is determined by correctness and clarity."#;
 
+// NOTE: `{{resume_context}}` is intentionally NOT listed here. Resume injection is handled
+// solely by the conditional append in `answer_specific_question_internal` (splicing real
+// resume text in after template rendering, only when a resume is actually attached to that
+// one answer). Keeping the placeholder out of this list means custom templates can't
+// reference it (see `validate_prompt_template`) and the frontend prompt editor won't offer
+// it as an insertable chip (see `api_get_interview_prompt_defaults`'s `placeholders` field,
+// which is sourced directly from this const) — this closes off a double-injection path and
+// keeps Ask/Screenshot Q&A/extraction (which never carry a resume) from ever seeing a stray
+// "Candidate's resume: (not provided)" line. `PromptTemplateValues::resume_context` and its
+// `.replace("{{resume_context}}", ...)` in `render_prompt_template` remain as harmless dead
+// capability, still covered by unit tests that construct a template string directly.
 pub const PROMPT_PLACEHOLDERS: &[&str] = &[
     "{{role}}",
     "{{interview_context}}",
@@ -141,7 +152,6 @@ pub const PROMPT_PLACEHOLDERS: &[&str] = &[
     "{{pending_questions}}",
     "{{question}}",
     "{{repository_context}}",
-    "{{resume_context}}",
 ];
 
 const MAX_PROMPT_TEMPLATE_CHARS: usize = 12_000;
@@ -891,12 +901,11 @@ async fn answer_specific_question_internal(
 
     let truncated_resume = resume_context.map(truncate_resume_context);
     let repo_context = fetch_repo_context(pool, question).await;
-    let system_prompt = assemble_system_prompt(
+    let rendered_prompt = render_prompt_template(
         configured_prompt(
             interview_settings.answer_prompt.as_deref(),
             DEFAULT_ANSWER_PROMPT_TEMPLATE,
         ),
-        ASK_SPECIFIC_QUESTION_INSTRUCTIONS,
         &PromptTemplateValues {
             role: Some(persona),
             interview_context: session_context,
@@ -907,12 +916,16 @@ async fn answer_specific_question_internal(
             resume_context: truncated_resume.as_deref(),
         },
     );
-    let system_prompt = match &truncated_resume {
+    // Splice the resume in between the rendered template and the fixed contract below, so
+    // the contract stays appended last (per its doc comment) regardless of a resume being
+    // attached.
+    let rendered_prompt = match &truncated_resume {
         Some(resume) => format!(
-            "{system_prompt}\n\nCandidate's resume (attached to this specific question only):\n{resume}"
+            "{rendered_prompt}\n\nCandidate's resume (attached to this specific question only):\n{resume}"
         ),
-        None => system_prompt,
+        None => rendered_prompt,
     };
+    let system_prompt = format!("{rendered_prompt}\n\n{ASK_SPECIFIC_QUESTION_INSTRUCTIONS}");
     let user_prompt = match &repo_context {
         Some(context) => format!("{user_prompt}\n\n{context}"),
         None => user_prompt,
