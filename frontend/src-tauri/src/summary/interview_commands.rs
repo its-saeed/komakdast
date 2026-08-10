@@ -26,6 +26,11 @@ use crate::summary::vision_client::extract_question_from_image;
 /// well within context limits for smaller/local models.
 const MAX_TRANSCRIPT_CHARS: usize = 12_000;
 
+/// Resume text longer than this is truncated (keeping the head, where name/summary/most
+/// recent experience conventionally sit) before being spliced into a prompt, so a single
+/// "Answer with Resume" call's token budget stays bounded regardless of source file size.
+const MAX_RESUME_CONTEXT_CHARS: usize = 8_000;
+
 /// Default persona/domain instruction, editable by the user in Settings > Interview.
 const ASK_SYSTEM_PROMPT_PREFIX_DEFAULT: &str =
     "You're in a Rust programming language interview, try to answer the questions with examples.";
@@ -71,6 +76,9 @@ pub const DEFAULT_ANSWER_PROMPT_TEMPLATE: &str = r#"Act as a calm, concise inter
 
 Interview context:
 {{interview_context}}
+
+Candidate's resume (only included when the user explicitly attached it to this question — if this section is "(not provided)", answer without assuming any specific background):
+{{resume_context}}
 
 You are a live interview copilot sitting beside a candidate during a technical interview. Produce answers they can absorb at a glance and speak in their own voice. The candidate is under pressure and may only look at the screen for two seconds, so optimize the first content block for immediate usefulness.
 
@@ -136,6 +144,7 @@ pub const PROMPT_PLACEHOLDERS: &[&str] = &[
     "{{pending_questions}}",
     "{{question}}",
     "{{repository_context}}",
+    "{{resume_context}}",
 ];
 
 const MAX_PROMPT_TEMPLATE_CHARS: usize = 12_000;
@@ -147,6 +156,7 @@ struct PromptTemplateValues<'a> {
     pending_questions: Option<&'a str>,
     question: Option<&'a str>,
     repository_context: Option<&'a str>,
+    resume_context: Option<&'a str>,
 }
 
 fn prompt_value(value: Option<&str>) -> &str {
@@ -173,6 +183,7 @@ fn render_prompt_template(template: &str, values: &PromptTemplateValues<'_>) -> 
             "{{repository_context}}",
             prompt_value(values.repository_context),
         )
+        .replace("{{resume_context}}", prompt_value(values.resume_context))
 }
 
 pub fn validate_prompt_template(template: Option<&str>) -> Result<(), String> {
@@ -623,6 +634,7 @@ mod parse_questions_response_tests {
                 pending_questions: None,
                 question: Some("Design a rate limiter"),
                 repository_context: None,
+                resume_context: None,
             },
         );
         assert!(rendered.contains("Role=Backend engineer"));
@@ -647,6 +659,51 @@ mod parse_questions_response_tests {
         assert!(DEFAULT_ANSWER_PROMPT_TEMPLATE.contains("## Likely follow-up"));
         assert!(DEFAULT_ANSWER_PROMPT_TEMPLATE.contains("Mermaid `flowchart TD`"));
     }
+
+    #[test]
+    fn renders_resume_context_placeholder() {
+        let rendered = render_prompt_template(
+            "Resume={{resume_context}}",
+            &PromptTemplateValues {
+                role: None,
+                interview_context: None,
+                transcript: None,
+                pending_questions: None,
+                question: None,
+                repository_context: None,
+                resume_context: Some("5 years of Rust experience"),
+            },
+        );
+        assert!(rendered.contains("Resume=5 years of Rust experience"));
+    }
+
+    #[test]
+    fn resume_context_defaults_to_not_provided_when_absent() {
+        let rendered = render_prompt_template(
+            "Resume={{resume_context}}",
+            &PromptTemplateValues {
+                role: None,
+                interview_context: None,
+                transcript: None,
+                pending_questions: None,
+                question: None,
+                repository_context: None,
+                resume_context: None,
+            },
+        );
+        assert!(rendered.contains("Resume=(not provided)"));
+    }
+
+    #[test]
+    fn truncate_resume_context_keeps_head_within_limit() {
+        let short = "a".repeat(100);
+        assert_eq!(truncate_resume_context(&short), short);
+
+        let long = "b".repeat(MAX_RESUME_CONTEXT_CHARS + 500);
+        let truncated = truncate_resume_context(&long);
+        assert_eq!(truncated.chars().count(), MAX_RESUME_CONTEXT_CHARS);
+        assert!(long.starts_with(&truncated));
+    }
 }
 
 /// Resolves the persona/domain instruction to use, in priority order: the current
@@ -667,6 +724,17 @@ fn with_session_context(user_prompt: String, session_context: Option<&str>) -> S
     match session_context.map(str::trim).filter(|s| !s.is_empty()) {
         Some(ctx) => format!("Session context: {ctx}\n\n{user_prompt}"),
         None => user_prompt,
+    }
+}
+
+/// Truncates resume text to `MAX_RESUME_CONTEXT_CHARS`, keeping the head rather than the
+/// tail (unlike transcript truncation, where the most recent — tail — content matters most).
+fn truncate_resume_context(resume: &str) -> String {
+    let trimmed = resume.trim();
+    if trimmed.chars().count() <= MAX_RESUME_CONTEXT_CHARS {
+        trimmed.to_string()
+    } else {
+        trimmed.chars().take(MAX_RESUME_CONTEXT_CHARS).collect()
     }
 }
 
@@ -720,6 +788,7 @@ pub async fn ask_interview_question<R: Runtime>(
             pending_questions: None,
             question: None,
             repository_context: repo_context.as_deref(),
+            resume_context: None,
         },
     );
     let user_prompt = match &repo_context {
@@ -773,6 +842,7 @@ async fn answer_specific_question(
     transcript_context: &str,
     role_prompt: Option<&str>,
     session_context: Option<&str>,
+    resume_context: Option<&str>,
 ) -> Result<InterviewAnswer, String> {
     answer_specific_question_internal(
         pool,
@@ -781,11 +851,13 @@ async fn answer_specific_question(
         transcript_context,
         role_prompt,
         session_context,
+        resume_context,
         None,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn answer_specific_question_internal(
     pool: &SqlitePool,
     app_data_dir: Option<&PathBuf>,
@@ -793,6 +865,7 @@ async fn answer_specific_question_internal(
     transcript_context: &str,
     role_prompt: Option<&str>,
     session_context: Option<&str>,
+    resume_context: Option<&str>,
     mut on_delta: Option<&mut (dyn FnMut(&str) + Send)>,
 ) -> Result<InterviewAnswer, String> {
     let interview_settings = SettingsRepository::get_interview_settings(pool)
@@ -819,6 +892,7 @@ async fn answer_specific_question_internal(
         )
     };
 
+    let truncated_resume = resume_context.map(truncate_resume_context);
     let repo_context = fetch_repo_context(pool, question).await;
     let system_prompt = assemble_system_prompt(
         configured_prompt(
@@ -833,6 +907,7 @@ async fn answer_specific_question_internal(
             pending_questions: None,
             question: Some(question),
             repository_context: repo_context.as_deref(),
+            resume_context: truncated_resume.as_deref(),
         },
     );
     let user_prompt = match &repo_context {
@@ -926,6 +1001,7 @@ pub async fn extract_and_answer_screenshot_question<R: Runtime>(
         &transcript_context,
         role_prompt.as_deref(),
         session_context.as_deref(),
+        None,
     )
     .await
 }
@@ -1042,6 +1118,7 @@ pub async fn extract_interview_questions<R: Runtime>(
             pending_questions: Some(&pending_list),
             question: None,
             repository_context: None,
+            resume_context: None,
         },
     );
 
@@ -1150,6 +1227,7 @@ pub async fn extract_and_answer_interview_question<R: Runtime>(
         pending_questions: Some(&pending_list),
         question: Some("the newest complete question extracted from the transcript"),
         repository_context: repo_context.as_deref(),
+        resume_context: None,
     };
     let extraction_guidance = render_prompt_template(
         configured_prompt(
@@ -1272,6 +1350,7 @@ pub async fn answer_detected_question<R: Runtime>(
     transcript_context: String,
     role_prompt: Option<String>,
     session_context: Option<String>,
+    resume_context: Option<String>,
 ) -> Result<InterviewAnswer, String> {
     let pool = state.db_manager.pool();
     let app_data_dir = app.path().app_data_dir().ok();
@@ -1282,6 +1361,7 @@ pub async fn answer_detected_question<R: Runtime>(
         &transcript_context,
         role_prompt.as_deref(),
         session_context.as_deref(),
+        resume_context.as_deref(),
     )
     .await
 }
@@ -1290,6 +1370,7 @@ pub async fn answer_detected_question<R: Runtime>(
 /// The command still resolves with the canonical complete answer so the frontend can
 /// replace any transient Markdown state and persist only validated output.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn stream_answer_detected_question<R: Runtime>(
     app: AppHandle<R>,
     state: tauri::State<'_, AppState>,
@@ -1298,6 +1379,7 @@ pub async fn stream_answer_detected_question<R: Runtime>(
     transcript_context: String,
     role_prompt: Option<String>,
     session_context: Option<String>,
+    resume_context: Option<String>,
 ) -> Result<InterviewAnswer, String> {
     let pool = state.db_manager.pool();
     let app_data_dir = app.path().app_data_dir().ok();
@@ -1322,6 +1404,7 @@ pub async fn stream_answer_detected_question<R: Runtime>(
         &transcript_context,
         role_prompt.as_deref(),
         session_context.as_deref(),
+        resume_context.as_deref(),
         Some(&mut emit_delta),
     )
     .await
