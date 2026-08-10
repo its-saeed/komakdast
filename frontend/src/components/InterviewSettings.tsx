@@ -58,6 +58,8 @@ interface InterviewSettingsDto {
   clipboard_watch_enabled: boolean;
   extraction_prompt: string | null;
   answer_prompt: string | null;
+  resume_file_name: string | null;
+  resume_content: string | null;
 }
 
 interface InterviewPromptDefaultsDto {
@@ -512,6 +514,9 @@ export function InterviewSettings({
   const [activeRepo, setActiveRepo] = useState<ActiveRepoStatus | null>(null);
   const [forgetting, setForgetting] = useState(false);
   const [fetchedSummaryModelConfig, setFetchedSummaryModelConfig] = useState<ModelConfig | null>(null);
+  const [resumeFileName, setResumeFileName] = useState<string | null>(null);
+  const [resumeContent, setResumeContent] = useState<string | null>(null);
+  const [resumeUploading, setResumeUploading] = useState(false);
   const summaryModelConfig = summaryModelConfigProp ?? fetchedSummaryModelConfig ?? undefined;
   const showCopilotSettings = section !== 'ai';
   const showAiSettings = section !== 'copilot';
@@ -565,6 +570,8 @@ export function InterviewSettings({
         setAnswerPrompt(settings.answer_prompt?.trim() || null);
         setPromptDefaults(defaults);
         setClipboardWatchEnabled(settings.clipboard_watch_enabled);
+        setResumeFileName(settings.resume_file_name ?? null);
+        setResumeContent(settings.resume_content ?? null);
       } catch (error) {
         console.error('Failed to load interview settings:', error);
       } finally {
@@ -606,6 +613,66 @@ export function InterviewSettings({
     }
   };
 
+  const buildInterviewSettingsArgs = (overrides: { resumeFileName?: string | null; resumeContent?: string | null } = {}) => ({
+    systemPrompt: systemPrompt.trim() || null,
+    useSummaryModel,
+    provider: useSummaryModel ? null : provider,
+    model: useSummaryModel ? null : (model.trim() || null),
+    visionUseInterviewModel,
+    visionProvider: visionUseInterviewModel ? null : visionProvider,
+    visionModel: visionUseInterviewModel ? null : (visionModel.trim() || null),
+    extractionUseInterviewModel,
+    extractionProvider: extractionUseInterviewModel ? null : extractionProvider,
+    extractionModel: extractionUseInterviewModel ? null : (extractionModel.trim() || null),
+    clipboardWatchEnabled: clipboardWatchEnabled && cbmInstalled === true,
+    extractionPrompt: extractionPrompt?.trim() || null,
+    answerPrompt: answerPrompt?.trim() || null,
+    resumeFileName: overrides.resumeFileName !== undefined ? overrides.resumeFileName : resumeFileName,
+    resumeContent: overrides.resumeContent !== undefined ? overrides.resumeContent : resumeContent,
+  });
+
+  const handleResumeUpload = async () => {
+    setResumeUploading(true);
+    try {
+      const result = await invoke<{ file_name: string; content: string } | null>('select_and_read_resume_file');
+      if (!result) return;
+      await invoke('api_save_interview_settings', buildInterviewSettingsArgs({
+        resumeFileName: result.file_name,
+        resumeContent: result.content,
+      }));
+      setResumeFileName(result.file_name);
+      setResumeContent(result.content);
+      toast.success(`Resume "${result.file_name}" saved`);
+    } catch (error) {
+      console.error('Failed to upload resume:', error);
+      toast.error('Failed to upload resume', {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setResumeUploading(false);
+    }
+  };
+
+  const handleResumeRemove = async () => {
+    setResumeUploading(true);
+    try {
+      await invoke('api_save_interview_settings', buildInterviewSettingsArgs({
+        resumeFileName: null,
+        resumeContent: null,
+      }));
+      setResumeFileName(null);
+      setResumeContent(null);
+      toast.success('Resume removed');
+    } catch (error) {
+      console.error('Failed to remove resume:', error);
+      toast.error('Failed to remove resume', {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setResumeUploading(false);
+    }
+  };
+
   const handleSave = async () => {
     if (promptDefaults) {
       const invalidPlaceholders = [
@@ -632,21 +699,7 @@ export function InterviewSettings({
           return;
         }
       }
-      await invoke('api_save_interview_settings', {
-        systemPrompt: systemPrompt.trim() || null,
-        useSummaryModel,
-        provider: useSummaryModel ? null : provider,
-        model: useSummaryModel ? null : (model.trim() || null),
-        visionUseInterviewModel,
-        visionProvider: visionUseInterviewModel ? null : visionProvider,
-        visionModel: visionUseInterviewModel ? null : (visionModel.trim() || null),
-        extractionUseInterviewModel,
-        extractionProvider: extractionUseInterviewModel ? null : extractionProvider,
-        extractionModel: extractionUseInterviewModel ? null : (extractionModel.trim() || null),
-        clipboardWatchEnabled: effectiveClipboardWatchEnabled,
-        extractionPrompt: extractionPrompt?.trim() || null,
-        answerPrompt: answerPrompt?.trim() || null,
-      });
+      await invoke('api_save_interview_settings', buildInterviewSettingsArgs());
       window.dispatchEvent(new CustomEvent('interview-clipboard-watch-changed', {
         detail: { enabled: effectiveClipboardWatchEnabled },
       }));
@@ -874,6 +927,35 @@ export function InterviewSettings({
             {forgetting ? 'Forgetting...' : 'Forget'}
           </Button>
         </div>
+      )}
+      </div>}
+
+      {showCopilotSettings && <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="flex-1">
+        <div className="font-medium">Resume / CV</div>
+        <div className="text-sm text-gray-600">
+          Attach a plain-text Markdown (.md) resume. It&apos;s never sent automatically — attach it to
+          a specific detected question with &quot;Answer with Resume&quot; during a live session.
+        </div>
+      </div>
+      {resumeFileName ? (
+        <div className="flex items-center justify-between rounded-lg border bg-slate-50 p-4">
+          <div className="flex-1 min-w-0">
+            <div className="font-medium truncate">{resumeFileName}</div>
+          </div>
+          <div className="flex shrink-0 gap-2">
+            <Button variant="outline" onClick={handleResumeUpload} disabled={resumeUploading}>
+              {resumeUploading ? 'Uploading...' : 'Replace'}
+            </Button>
+            <Button variant="outline" onClick={handleResumeRemove} disabled={resumeUploading}>
+              Remove
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button variant="outline" onClick={handleResumeUpload} disabled={resumeUploading}>
+          {resumeUploading ? 'Uploading...' : 'Upload Resume (.md)'}
+        </Button>
       )}
       </div>}
 
