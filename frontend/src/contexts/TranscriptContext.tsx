@@ -1122,7 +1122,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
             previous.localeCompare(question, undefined, { sensitivity: 'accent' }) === 0
           ))
         )),
-      ];
+      ].slice(-MAX_QUESTION_HISTORY);
       setInterviewCheckpoint(checkpoint);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

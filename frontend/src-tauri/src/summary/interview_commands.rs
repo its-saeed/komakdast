@@ -893,6 +893,22 @@ Use a token bucket.
     }
 
     #[test]
+    fn truncate_checkpoint_transcript_keeps_tail_within_limit() {
+        let short = "a".repeat(100);
+        assert_eq!(truncate_checkpoint_transcript(&short), short);
+
+        let long = format!(
+            "{}{}",
+            "b".repeat(500),
+            "c".repeat(MAX_CHECKPOINT_TRANSCRIPT_CHARS)
+        );
+        let truncated = truncate_checkpoint_transcript(&long);
+        assert_eq!(truncated.chars().count(), MAX_CHECKPOINT_TRANSCRIPT_CHARS);
+        assert!(long.ends_with(&truncated));
+        assert!(!truncated.contains('b'));
+    }
+
+    #[test]
     fn session_context_preserves_markdown_structure() {
         let prompt = with_session_context(
             "Answer the question.".to_string(),
@@ -990,6 +1006,23 @@ fn truncate_resume_context(resume: &str) -> String {
         trimmed.to_string()
     } else {
         trimmed.chars().take(MAX_RESUME_CONTEXT_CHARS).collect()
+    }
+}
+
+/// Truncates checkpoint transcript text to `MAX_CHECKPOINT_TRANSCRIPT_CHARS`, keeping the
+/// tail (most recent text) rather than the head. The input here is already
+/// `[rolling summary of older content] + [raw recent tail]` (see `buildEffectiveTranscriptText`
+/// on the frontend), so head-truncating it risks losing the freshest, uncompressed part of
+/// the conversation on a long interview — this mirrors every other transcript truncation in
+/// this file, all of which keep the tail.
+fn truncate_checkpoint_transcript(text: &str) -> String {
+    let total_chars = text.chars().count();
+    if total_chars <= MAX_CHECKPOINT_TRANSCRIPT_CHARS {
+        text.to_string()
+    } else {
+        text.chars()
+            .skip(total_chars - MAX_CHECKPOINT_TRANSCRIPT_CHARS)
+            .collect()
     }
 }
 
@@ -1350,10 +1383,7 @@ pub async fn summarize_interview_so_far<R: Runtime>(
 
     // Checkpoint input is normally already bounded by the frontend's rolling summary. Keep
     // a larger final guard than question extraction because older questions are relevant.
-    let truncated: String = trimmed
-        .chars()
-        .take(MAX_CHECKPOINT_TRANSCRIPT_CHARS)
-        .collect();
+    let truncated: String = truncate_checkpoint_transcript(trimmed);
     let pool = state.db_manager.pool();
     let interview_settings = SettingsRepository::get_interview_settings(pool)
         .await
