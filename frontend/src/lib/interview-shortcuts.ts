@@ -2,7 +2,10 @@ export type InterviewShortcutAction =
   | 'extractAndAnswer'
   | 'captureWindowUnderCursor'
   | 'showLatestOverlay'
-  | 'moveOverlay'
+  | 'moveOverlayLeft'
+  | 'moveOverlayDown'
+  | 'moveOverlayUp'
+  | 'moveOverlayRight'
   | 'hideOverlay'
   | 'scrollOverlayUp'
   | 'scrollOverlayDown'
@@ -49,17 +52,38 @@ export const INTERVIEW_SHORTCUT_DEFINITIONS: InterviewShortcutDefinition[] = [
   },
   {
     action: 'showLatestOverlay',
-    label: 'Show latest response',
-    description: 'Show the newest AI answer without bringing Meetily forward.',
+    label: 'Show interview overlay',
+    description: 'Open the persistent interview copilot without bringing Meetily forward.',
     category: 'Answer overlay',
     defaultShortcut: 'Control+Shift+O',
   },
   {
-    action: 'moveOverlay',
-    label: 'Move overlay',
-    description: 'Cycle the overlay through useful screen positions.',
+    action: 'moveOverlayLeft',
+    label: 'Move overlay left',
+    description: 'Nudge the overlay left without changing its size.',
     category: 'Answer overlay',
-    defaultShortcut: 'Control+Shift+M',
+    defaultShortcut: 'Control+Shift+H',
+  },
+  {
+    action: 'moveOverlayDown',
+    label: 'Move overlay down',
+    description: 'Nudge the overlay down without changing its size.',
+    category: 'Answer overlay',
+    defaultShortcut: 'Control+Shift+J',
+  },
+  {
+    action: 'moveOverlayUp',
+    label: 'Move overlay up',
+    description: 'Nudge the overlay up without changing its size.',
+    category: 'Answer overlay',
+    defaultShortcut: 'Control+Shift+K',
+  },
+  {
+    action: 'moveOverlayRight',
+    label: 'Move overlay right',
+    description: 'Nudge the overlay right without changing its size.',
+    category: 'Answer overlay',
+    defaultShortcut: 'Control+Shift+L',
   },
   {
     action: 'hideOverlay',
@@ -73,14 +97,14 @@ export const INTERVIEW_SHORTCUT_DEFINITIONS: InterviewShortcutDefinition[] = [
     label: 'Scroll overlay up',
     description: 'Move up through the visible answer.',
     category: 'Answer overlay',
-    defaultShortcut: 'Control+Shift+K',
+    defaultShortcut: 'Control+Shift+ArrowUp',
   },
   {
     action: 'scrollOverlayDown',
     label: 'Scroll overlay down',
     description: 'Move down through the visible answer.',
     category: 'Answer overlay',
-    defaultShortcut: 'Control+Shift+J',
+    defaultShortcut: 'Control+Shift+ArrowDown',
   },
   {
     action: 'toggleOverlayClickThrough',
@@ -90,6 +114,15 @@ export const INTERVIEW_SHORTCUT_DEFINITIONS: InterviewShortcutDefinition[] = [
     defaultShortcut: 'Control+Shift+T',
   },
 ];
+
+const LEGACY_OVERLAY_SHORTCUTS: Partial<Record<InterviewShortcutAction, string>> = {
+  moveOverlayLeft: 'Control+Alt+H',
+  moveOverlayDown: 'Control+Alt+J',
+  moveOverlayUp: 'Control+Alt+K',
+  moveOverlayRight: 'Control+Alt+L',
+  scrollOverlayUp: 'Control+Shift+K',
+  scrollOverlayDown: 'Control+Shift+J',
+};
 
 export function getDefaultInterviewShortcutSettings(): InterviewShortcutSettings {
   return {
@@ -111,12 +144,17 @@ export function loadInterviewShortcutSettings(): InterviewShortcutSettings {
     const stored = window.localStorage.getItem(INTERVIEW_SHORTCUTS_STORAGE_KEY);
     if (!stored) return defaults;
     const parsed = JSON.parse(stored) as Partial<InterviewShortcutSettings>;
+    const storedBindings: Partial<Record<InterviewShortcutAction, string>> = parsed.bindings ?? {};
     return {
       enabled: parsed.enabled ?? defaults.enabled,
-      bindings: {
-        ...defaults.bindings,
-        ...(parsed.bindings ?? {}),
-      },
+      bindings: Object.fromEntries(
+        INTERVIEW_SHORTCUT_DEFINITIONS.map(definition => [
+          definition.action,
+          storedBindings[definition.action] === LEGACY_OVERLAY_SHORTCUTS[definition.action]
+            ? defaults.bindings[definition.action]
+            : storedBindings[definition.action] ?? defaults.bindings[definition.action],
+        ])
+      ) as Record<InterviewShortcutAction, string>,
     };
   } catch {
     return defaults;

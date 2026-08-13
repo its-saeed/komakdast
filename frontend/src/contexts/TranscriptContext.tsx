@@ -1,7 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode, MutableRefObject } from 'react';
-import { Transcript, TranscriptUpdate, DetectedQuestion } from '@/types';
+import { Transcript, TranscriptUpdate, DetectedQuestion, InterviewCheckpoint } from '@/types';
 import { toast } from 'sonner';
 import { useRecordingState } from './RecordingStateContext';
 import { useInterviewSession } from './InterviewSessionContext';
@@ -12,6 +12,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { expirePendingQuestions, formatTimestampedWindow, mergeDetectedItems, MIN_EXTRACT_CHARS } from '@/lib/question-extraction';
 import { areQuestionsSimilar } from '@/lib/question-detection';
+import {
+  buildAiOverlayTranscriptLines,
+  setAiAnswerOverlayStatus,
+  updateAiAnswerOverlay,
+} from '@/lib/ai-overlay';
 
 interface TranscriptContextType {
   transcripts: Transcript[];
@@ -26,20 +31,26 @@ interface TranscriptContextType {
   currentMeetingId: string | null;
   markMeetingAsSaved: () => Promise<void>;
   askInterviewQuestion: () => Promise<void>;
+  answerQuestionDirectly: (question: string) => Promise<void>;
   answerFromScreenshot: (imageBase64: string) => Promise<void>;
   getCondensedTranscriptForRecap: () => string | null;
   extractQuestionsNow: () => Promise<string | null>;
   extractAndAnswerNow: () => Promise<void>;
   isExtracting: boolean;
   detectedQuestions: DetectedQuestion[];
-  answerDetectedQuestion: (id: string, resumeContext?: string) => Promise<void>;
+  answerDetectedQuestion: (id: string, resumeContext?: string, refinementInstruction?: string) => Promise<void>;
   dismissDetectedQuestion: (id: string) => void;
   archiveDetectedQuestion: (id: string) => void;
+  interviewCheckpoint: InterviewCheckpoint | null;
+  isGeneratingCheckpoint: boolean;
+  generateInterviewCheckpoint: () => Promise<void>;
+  answerCheckpointQuestion: (id: string) => Promise<void>;
 }
 
 interface InterviewAnswerResult {
   question_context: string;
   answer: string;
+  answer_suggestions: string[];
 }
 
 interface InterviewAnswerDelta {
@@ -98,18 +109,34 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
   const [isExtracting, setIsExtracting] = useState(false);
   const isExtractingRef = useRef<boolean>(false);
   const answerStreamTargetsRef = useRef(new Map<string, string>());
+  const checkpointAnswerStreamTargetsRef = useRef(new Map<string, string>());
+  const refinementStreamRequestsRef = useRef(new Set<string>());
   const extractAnswerRequestsRef = useRef(new Set<string>());
   const pendingAnswerDeltasRef = useRef(new Map<string, string>());
   const answerDeltaFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [interviewCheckpoint, setInterviewCheckpoint] = useState<InterviewCheckpoint | null>(null);
+  const interviewCheckpointRef = useRef<InterviewCheckpoint | null>(null);
+  const checkpointQuestionHistoryRef = useRef<string[]>([]);
+  const [isGeneratingCheckpoint, setIsGeneratingCheckpoint] = useState(false);
+  const isGeneratingCheckpointRef = useRef(false);
 
   // Keep ref updated with current transcripts
   useEffect(() => {
     transcriptsRef.current = transcripts;
+    if (typeof window !== 'undefined' && window.__TAURI_INTERNALS__) {
+      void updateAiAnswerOverlay({
+        transcript: buildAiOverlayTranscriptLines(transcripts),
+      });
+    }
   }, [transcripts]);
 
   useEffect(() => {
     detectedQuestionsRef.current = detectedQuestions;
   }, [detectedQuestions]);
+
+  useEffect(() => {
+    interviewCheckpointRef.current = interviewCheckpoint;
+  }, [interviewCheckpoint]);
 
   // Batch token events so a fast provider cannot force React to re-render once per token.
   // Request IDs keep concurrent/stale streams from ever writing into the wrong card.
@@ -119,7 +146,8 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
 
     void listen<InterviewAnswerDelta>('interview-answer-delta', event => {
       const { request_id: requestId, delta } = event.payload;
-      if (!answerStreamTargetsRef.current.has(requestId) || !delta) return;
+      if ((!answerStreamTargetsRef.current.has(requestId)
+        && !checkpointAnswerStreamTargetsRef.current.has(requestId)) || !delta) return;
 
       pendingAnswerDeltasRef.current.set(
         requestId,
@@ -133,13 +161,41 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         pendingAnswerDeltasRef.current.clear();
         setDetectedQuestions(previous => previous.map(question => {
           let appended = '';
+          let isRefinement = false;
           for (const [pendingRequestId, pendingDelta] of pending) {
             if (answerStreamTargetsRef.current.get(pendingRequestId) === question.id) {
               appended += pendingDelta;
+              isRefinement ||= refinementStreamRequestsRef.current.has(pendingRequestId);
             }
           }
-          return appended ? { ...question, answer: `${question.answer ?? ''}${appended}` } : question;
+          if (!appended) return question;
+          if (isRefinement && question.refinement) {
+            return {
+              ...question,
+              refinement: { ...question.refinement, answer: `${question.refinement.answer}${appended}` },
+            };
+          }
+          return { ...question, answer: `${question.answer ?? ''}${appended}` };
         }));
+        setInterviewCheckpoint(previous => {
+          if (!previous) return previous;
+          const updated: InterviewCheckpoint = {
+            ...previous,
+            questions: previous.questions.map(question => {
+              let appended = '';
+              for (const [pendingRequestId, pendingDelta] of pending) {
+                if (checkpointAnswerStreamTargetsRef.current.get(pendingRequestId) === question.id) {
+                  appended += pendingDelta;
+                }
+              }
+              return appended
+                ? { ...question, answer: `${question.answer ?? ''}${appended}` }
+                : question;
+            }),
+          };
+          interviewCheckpointRef.current = updated;
+          return updated;
+        });
       }, 40);
     }).then(dispose => {
       unlistenAnswer = dispose;
@@ -678,6 +734,25 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       : rollingSummaryRef.current;
   }, []);
 
+  // Previous AI answers are excluded from the speech transcript above so they can never be
+  // mistaken for something a participant said. Send a few of them separately as labeled
+  // continuity context, which helps the model answer follow-ups consistently.
+  const buildRecentInterviewHistory = useCallback((excludeQuestion?: string) => {
+    const normalizedExclude = excludeQuestion?.trim().toLowerCase();
+    return transcriptsRef.current
+      .filter(transcript => (
+        transcript.kind === 'ai_answer'
+        && transcript.question_context?.trim()
+        && transcript.question_context.trim().toLowerCase() !== normalizedExclude
+      ))
+      .slice(-3)
+      .map((transcript, index) => {
+        const answer = Array.from(transcript.text).slice(0, 1_500).join('');
+        return `Exchange ${index + 1}\nQuestion: ${transcript.question_context}\nSuggested answer: ${answer}`;
+      })
+      .join('\n\n');
+  }, []);
+
   // Manual question extraction: triggered from the recording action dock, not a background
   // timer. Gathers every final transcript segment
   // since the last extraction, formats each with its real [mm:ss] audio timestamp, and
@@ -726,14 +801,11 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         pendingQuestions: pendingTexts,
         rolePrompt,
         sessionContext,
+        conversationHistory: buildRecentInterviewHistory(),
       });
 
-      // Advance the watermark on success even if nothing was found - this window has been
-      // legitimately covered. On failure (caught below), leave it be so a retry re-sends
-      // this window instead of silently losing it.
-      extractionWatermarkRef.current = highestSequenceId;
-
       if (items.length > 0) {
+        extractionWatermarkRef.current = highestSequenceId;
         const now = Date.now();
         const mergedQuestions = mergeDetectedItems(detectedQuestionsRef.current, items, {
           now,
@@ -752,7 +824,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         setDetectedQuestions(mergedQuestions);
         return newestExtractedQuestion?.id ?? null;
       } else {
-        toast.info('No new questions found.');
+        toast.info('No new questions found. You can retry this transcript window.');
         return null;
       }
     } catch (error) {
@@ -764,7 +836,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       isExtractingRef.current = false;
       setIsExtracting(false);
     }
-  }, [rolePrompt, sessionContext]);
+  }, [buildRecentInterviewHistory, rolePrompt, sessionContext]);
 
   // Only meaningful once a rolling summary actually exists (i.e. the interview was long
   // enough to trigger one) - used to hand the condensed transcript off to the Interview
@@ -777,6 +849,11 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
   // screenshot extraction) as an inline ai_answer Transcript entry, interleaved right
   // after the last real transcript segment.
   const appendAiAnswerEntry = useCallback((result: InterviewAnswerResult, replaceEntryId?: string) => {
+    void updateAiAnswerOverlay({
+      answer: result.answer,
+      question: result.question_context,
+    });
+
     if (replaceEntryId) {
       setTranscripts(prev => prev.map(entry => entry.id === replaceEntryId ? {
         ...entry,
@@ -824,6 +901,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         transcriptText,
         rolePrompt,
         sessionContext,
+        conversationHistory: buildRecentInterviewHistory(),
       });
       appendAiAnswerEntry(result);
     } catch (error) {
@@ -831,7 +909,44 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       console.error('Failed to ask interview question:', message);
       toast.error(message || 'Failed to get an answer.');
     }
-  }, [appendAiAnswerEntry, buildEffectiveTranscriptText, rolePrompt, sessionContext]);
+  }, [appendAiAnswerEntry, buildEffectiveTranscriptText, buildRecentInterviewHistory, rolePrompt, sessionContext]);
+
+  // Answer the exact transcript line selected in the overlay. This deliberately bypasses
+  // question extraction: the selected text is treated as the question itself.
+  const answerQuestionDirectly = useCallback(async (question: string) => {
+    const selectedQuestion = question.trim();
+    if (!selectedQuestion) return;
+
+    void setAiAnswerOverlayStatus({
+      state: 'extracting',
+      message: 'Answering the selected transcript line…',
+    });
+
+    try {
+      const result = await invoke<InterviewAnswerResult>('answer_detected_question', {
+        question: selectedQuestion,
+        transcriptContext: buildEffectiveTranscriptText(),
+        rolePrompt,
+        sessionContext,
+        conversationHistory: buildRecentInterviewHistory(selectedQuestion),
+        resumeContext: null,
+      });
+      appendAiAnswerEntry(result);
+      void setAiAnswerOverlayStatus({
+        state: 'listening',
+        message: 'Answer ready · listening for the next question.',
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('Failed to answer selected transcript line:', message);
+      toast.error(message || 'Failed to get an answer.');
+      void setAiAnswerOverlayStatus({
+        state: 'error',
+        message: message || 'Failed to get an answer.',
+      });
+      throw error;
+    }
+  }, [appendAiAnswerEntry, buildEffectiveTranscriptText, buildRecentInterviewHistory, rolePrompt, sessionContext]);
 
   // Interview mode: extract the question shown in a screenshot and answer it directly.
   // Errors are intentionally left to the caller (ScreenshotCaptureDialog shows them
@@ -844,37 +959,75 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       transcriptContext,
       rolePrompt,
       sessionContext,
+      conversationHistory: buildRecentInterviewHistory(),
     });
     appendAiAnswerEntry(result);
-  }, [appendAiAnswerEntry, buildEffectiveTranscriptText, rolePrompt, sessionContext]);
+  }, [appendAiAnswerEntry, buildEffectiveTranscriptText, buildRecentInterviewHistory, rolePrompt, sessionContext]);
 
   // Live question detection: answer a specific detected question directly while preserving
   // the question's original position in the creation-ordered feed.
-  const answerDetectedQuestion = useCallback(async (id: string, resumeContext?: string) => {
+  const answerDetectedQuestion = useCallback(async (
+    id: string,
+    resumeContext?: string,
+    refinementInstruction?: string,
+  ) => {
     const target = detectedQuestionsRef.current.find(q => q.id === id);
     if (!target) return;
 
     const requestId = `answer-${id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     answerStreamTargetsRef.current.set(requestId, id);
-    setDetectedQuestions(prev => prev.map(q => (
-      q.id === id ? { ...q, status: 'answering', answer: '' } : q
-    )));
+    if (refinementInstruction) refinementStreamRequestsRef.current.add(requestId);
+    const answeringQuestions: DetectedQuestion[] = detectedQuestionsRef.current.map(q => (
+      q.id !== id ? q : refinementInstruction ? {
+        ...q,
+        status: 'answering' as const,
+        refinement: { instruction: refinementInstruction, answer: '', suggestions: [] as string[] },
+      } : {
+        ...q,
+        status: 'answering' as const,
+        answer: '',
+        answerSuggestions: [],
+        refinement: undefined,
+      }
+    ));
+    detectedQuestionsRef.current = answeringQuestions;
+    setDetectedQuestions(answeringQuestions);
 
     try {
+      const transcriptContext = refinementInstruction ? [
+        buildEffectiveTranscriptText(),
+        `Interview question: ${target.text}`,
+        `Candidate answer to improve: ${target.refinement?.answer ?? target.answer ?? ''}`,
+      ].filter(Boolean).join('\n\n') : buildEffectiveTranscriptText();
       const result = await invoke<InterviewAnswerResult>('stream_answer_detected_question', {
         requestId,
-        question: target.text,
-        transcriptContext: buildEffectiveTranscriptText(),
+        question: refinementInstruction
+          ? `Revise the candidate's answer to the interview question. ${refinementInstruction}. Return the complete improved answer, not commentary about the edit.`
+          : target.text,
+        transcriptContext,
         rolePrompt,
         sessionContext,
         resumeContext: resumeContext ?? null,
+        conversationHistory: buildRecentInterviewHistory(target.text),
       });
-      const answerTranscriptId = appendAiAnswerEntry(result, target.answerTranscriptId);
+      const answerTranscriptId = appendAiAnswerEntry(
+        result,
+        refinementInstruction ? undefined : target.answerTranscriptId,
+      );
       setDetectedQuestions(prev => prev.map(q => q.id === id ? {
         ...q,
         status: 'answered',
-        answer: result.answer,
-        answerTranscriptId,
+        ...(refinementInstruction ? {
+          refinement: {
+            instruction: refinementInstruction,
+            answer: result.answer,
+            suggestions: result.answer_suggestions,
+          },
+        } : {
+          answer: result.answer,
+          answerTranscriptId,
+          answerSuggestions: result.answer_suggestions,
+        }),
         updatedAt: Date.now(),
       } : q));
     } catch (error) {
@@ -885,128 +1038,180 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         ...q,
         status: target.answer ? 'answered' : 'pending',
         answer: target.answer,
+        answerSuggestions: target.answerSuggestions,
+        refinement: target.refinement,
       } : q));
     } finally {
       answerStreamTargetsRef.current.delete(requestId);
+      refinementStreamRequestsRef.current.delete(requestId);
       pendingAnswerDeltasRef.current.delete(requestId);
     }
-  }, [appendAiAnswerEntry, buildEffectiveTranscriptText, rolePrompt, sessionContext]);
+  }, [appendAiAnswerEntry, buildEffectiveTranscriptText, buildRecentInterviewHistory, rolePrompt, sessionContext]);
 
-  // One-click interview flow: one native command makes one model request and returns the
-  // reconstructed newest question plus its answer in the same structured response.
+  // One-click interview flow: extraction and answering deliberately remain separate model
+  // stages. The extraction model receives the untouched timestamped transcript window and
+  // owns reconstruction/grouping; the answer model receives only its extracted question.
   const extractAndAnswerNow = useCallback(async () => {
     if (isExtractingRef.current) return;
 
-    const newSegments = transcriptsRef.current.filter(t =>
-      t.kind !== 'ai_answer' &&
-      t.is_partial !== true &&
-      typeof t.sequence_id === 'number' &&
-      t.sequence_id > extractionWatermarkRef.current
-    );
-    const windowText = formatTimestampedWindow(
-      newSegments.map(t => ({
-        audioStartTime: t.audio_start_time ?? t.chunk_start_time ?? 0,
-        text: t.text,
-      }))
-    );
-
-    if (windowText.trim().length < MIN_EXTRACT_CHARS) {
-      toast.info('Nothing new to extract yet.');
-      return;
-    }
-
-    const highestSequenceId = newSegments.reduce(
-      (max, transcript) => Math.max(max, transcript.sequence_id ?? 0),
-      extractionWatermarkRef.current
-    );
-    const pendingQuestions = detectedQuestionsRef.current
-      .filter(question => question.status === 'pending')
-      .map(question => question.text);
-    const requestId = `extract-answer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-    isExtractingRef.current = true;
-    extractAnswerRequestsRef.current.add(requestId);
-    setIsExtracting(true);
+    void setAiAnswerOverlayStatus({
+      state: 'extracting',
+      message: 'Finding the newest complete question…',
+    });
     try {
-      const result = await invoke<InterviewAnswerResult | null>('extract_and_answer_interview_question', {
-        requestId,
-        transcriptText: windowText,
-        pendingQuestions,
-        rolePrompt,
-        sessionContext,
-      });
-
-      // The model successfully handled this transcript window even when it found no
-      // question, so do not resend the same audio on the next click.
-      extractionWatermarkRef.current = highestSequenceId;
-      if (!result) {
-        toast.info('No new question found.');
+      const questionId = await extractQuestionsNow();
+      if (!questionId) {
+        void setAiAnswerOverlayStatus({
+          state: 'listening',
+          message: 'No question found. The transcript window is available to retry.',
+        });
         return;
       }
 
-      const now = Date.now();
-      let mergedQuestions = detectedQuestionsRef.current;
-      let target = mergedQuestions.find(
-        question => question.id === answerStreamTargetsRef.current.get(requestId)
-      );
-
-      // Built-in AI currently produces one final chunk, and an unusually formatted remote
-      // response may not expose the question early. Preserve the old final-response merge as
-      // a fallback so streaming never reduces extraction reliability.
-      if (!target) {
-        mergedQuestions = mergeDetectedItems(
-          mergedQuestions,
-          [{ text: result.question_context, updates: null }],
-          {
-            now,
-            attentionWindowMs: QUESTION_ATTENTION_WINDOW_MS,
-            recentDuplicateWindowMs: RECENT_DUPLICATE_WINDOW_MS,
-            maxHistory: MAX_QUESTION_HISTORY,
-            createId: () => `dq-${now}-${Math.random().toString(36).slice(2, 8)}`,
-          }
-        );
-        target = mergedQuestions.find(question => question.updatedAt === now)
-          ?? mergedQuestions.find(question => areQuestionsSimilar(question.text, result.question_context));
-      }
-
-      if (!target) {
-        throw new Error('The extracted question could not be added to the interview feed.');
-      }
-
-      const answerTranscriptId = appendAiAnswerEntry(result, target.answerTranscriptId);
-      const answeredQuestions = mergedQuestions.map(question => question.id === target.id ? {
-        ...question,
-        text: result.question_context,
-        status: 'answered' as const,
-        answer: result.answer,
-        answerTranscriptId,
-        updatedAt: now,
-      } : question);
-
-      detectedQuestionsRef.current = answeredQuestions;
-      setDetectedQuestions(answeredQuestions);
+      void setAiAnswerOverlayStatus({
+        state: 'extracting',
+        message: 'Question extracted · preparing the answer…',
+      });
+      await answerDetectedQuestion(questionId);
+      void setAiAnswerOverlayStatus({
+        state: 'listening',
+        message: 'Listening for the next question.',
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      void setAiAnswerOverlayStatus({ state: 'error', message });
       console.error('Failed to extract and answer question:', message);
       toast.error(message || 'Failed to extract and answer the question.');
-      const targetId = answerStreamTargetsRef.current.get(requestId);
-      if (targetId) {
-        const recoverableQuestions = detectedQuestionsRef.current.map(question => (
-          question.id === targetId
-            ? { ...question, status: 'pending' as const, answer: undefined, updatedAt: Date.now() }
-            : question
-        ));
-        detectedQuestionsRef.current = recoverableQuestions;
-        setDetectedQuestions(recoverableQuestions);
-      }
-    } finally {
-      extractAnswerRequestsRef.current.delete(requestId);
-      answerStreamTargetsRef.current.delete(requestId);
-      pendingAnswerDeltasRef.current.delete(requestId);
-      isExtractingRef.current = false;
-      setIsExtracting(false);
     }
-  }, [appendAiAnswerEntry, rolePrompt, sessionContext]);
+  }, [answerDetectedQuestion, extractQuestionsNow]);
+
+  // Creates a fresh whole-interview checkpoint without touching the incremental question
+  // extraction watermark. Regeneration replaces the previous summary and question list.
+  const generateInterviewCheckpoint = useCallback(async () => {
+    if (isGeneratingCheckpointRef.current) return;
+    const transcriptText = buildEffectiveTranscriptText().trim();
+    if (!transcriptText) {
+      toast.info('Nothing to summarize yet.');
+      return;
+    }
+
+    isGeneratingCheckpointRef.current = true;
+    setIsGeneratingCheckpoint(true);
+    try {
+      const result = await invoke<{ summary: string; questions: string[] }>('summarize_interview_so_far', {
+        transcriptText,
+        rolePrompt,
+        sessionContext,
+        previousQuestions: checkpointQuestionHistoryRef.current,
+      });
+      const generatedAt = Date.now();
+      const checkpoint: InterviewCheckpoint = {
+        summary: result.summary,
+        questions: result.questions.map((text, index) => ({
+          id: `checkpoint-${generatedAt}-${index}`,
+          text,
+          status: 'pending',
+        })),
+        generatedAt,
+      };
+      interviewCheckpointRef.current = checkpoint;
+      checkpointQuestionHistoryRef.current = [
+        ...checkpointQuestionHistoryRef.current,
+        ...result.questions.filter(question => (
+          !checkpointQuestionHistoryRef.current.some(previous => (
+            previous.localeCompare(question, undefined, { sensitivity: 'accent' }) === 0
+          ))
+        )),
+      ];
+      setInterviewCheckpoint(checkpoint);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('Failed to generate interview checkpoint:', message);
+      toast.error(message || 'Failed to summarize the interview so far.');
+    } finally {
+      isGeneratingCheckpointRef.current = false;
+      setIsGeneratingCheckpoint(false);
+    }
+  }, [buildEffectiveTranscriptText, rolePrompt, sessionContext]);
+
+  const answerCheckpointQuestion = useCallback(async (id: string) => {
+    const checkpoint = interviewCheckpointRef.current;
+    const target = checkpoint?.questions.find(question => question.id === id);
+    if (!checkpoint || !target || target.status === 'answering') return;
+
+    const previousCheckpointExchanges = checkpoint.questions
+      .filter(question => question.id !== id && question.answer)
+      .slice(-3)
+      .map((question, index) => (
+        `Checkpoint exchange ${index + 1}\nQuestion: ${question.text}\nSuggested answer: ${question.answer}`
+      ))
+      .join('\n\n');
+    const regularHistory = buildRecentInterviewHistory(target.text);
+    const conversationHistory = [regularHistory, previousCheckpointExchanges]
+      .filter(Boolean)
+      .join('\n\n');
+    const transcriptContext = [
+      checkpoint.summary.trim()
+        ? `Interview checkpoint summary:\n${checkpoint.summary.trim()}`
+        : '',
+      `Interview transcript context:\n${buildEffectiveTranscriptText()}`,
+    ].filter(Boolean).join('\n\n');
+
+    const requestId = `checkpoint-answer-${id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    checkpointAnswerStreamTargetsRef.current.set(requestId, id);
+    const answeringCheckpoint: InterviewCheckpoint = {
+      ...checkpoint,
+      questions: checkpoint.questions.map(question => question.id === id
+        ? { ...question, status: 'answering', answer: '', answerSuggestions: [] }
+        : question),
+    };
+    interviewCheckpointRef.current = answeringCheckpoint;
+    setInterviewCheckpoint(answeringCheckpoint);
+    try {
+      const result = await invoke<InterviewAnswerResult>('stream_answer_detected_question', {
+        requestId,
+        question: target.text,
+        transcriptContext,
+        rolePrompt,
+        sessionContext,
+        conversationHistory,
+        resumeContext: null,
+      });
+      const latest = interviewCheckpointRef.current ?? answeringCheckpoint;
+      const answeredCheckpoint: InterviewCheckpoint = {
+        ...latest,
+        questions: latest.questions.map(question => question.id === id ? {
+          ...question,
+          status: 'answered',
+          answer: result.answer,
+          answerSuggestions: result.answer_suggestions,
+        } : question),
+      };
+      interviewCheckpointRef.current = answeredCheckpoint;
+      setInterviewCheckpoint(answeredCheckpoint);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('Failed to answer checkpoint question:', message);
+      toast.error(message || 'Failed to answer the checkpoint question.');
+      const latest = interviewCheckpointRef.current ?? answeringCheckpoint;
+      const restoredCheckpoint: InterviewCheckpoint = {
+        ...latest,
+        questions: latest.questions.map(question => question.id === id
+          ? {
+            ...question,
+            status: target.answer ? 'answered' : 'pending',
+            answer: target.answer,
+            answerSuggestions: target.answerSuggestions,
+          }
+          : question),
+      };
+      interviewCheckpointRef.current = restoredCheckpoint;
+      setInterviewCheckpoint(restoredCheckpoint);
+    } finally {
+      checkpointAnswerStreamTargetsRef.current.delete(requestId);
+      pendingAnswerDeltasRef.current.delete(requestId);
+    }
+  }, [buildEffectiveTranscriptText, buildRecentInterviewHistory, rolePrompt, sessionContext]);
 
   // Live question detection: reject a false positive / irrelevant detection locally, no backend call
   const dismissDetectedQuestion = useCallback((id: string) => {
@@ -1052,6 +1257,9 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     // Manual question extraction: reset the watermark and question list for the new session.
     extractionWatermarkRef.current = 0;
     setDetectedQuestions([]);
+    interviewCheckpointRef.current = null;
+    checkpointQuestionHistoryRef.current = [];
+    setInterviewCheckpoint(null);
     // Don't clear currentMeetingId here - it will be set by recording-started event
   }, [clearSession]);
 
@@ -1092,6 +1300,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     markMeetingAsSaved,
     getCondensedTranscriptForRecap,
     askInterviewQuestion,
+    answerQuestionDirectly,
     answerFromScreenshot,
     extractQuestionsNow,
     extractAndAnswerNow,
@@ -1100,6 +1309,10 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     answerDetectedQuestion,
     dismissDetectedQuestion,
     archiveDetectedQuestion,
+    interviewCheckpoint,
+    isGeneratingCheckpoint,
+    generateInterviewCheckpoint,
+    answerCheckpointQuestion,
   };
 
   return (

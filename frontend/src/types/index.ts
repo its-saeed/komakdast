@@ -140,4 +140,24 @@ export interface DetectedQuestion {
   attentionUntil: number;
   answer?: string;
   answerTranscriptId?: string;
+  answerSuggestions?: string[];
+  refinement?: {
+    instruction: string;
+    answer: string;
+    suggestions: string[];
+  };
+}
+
+export interface InterviewCheckpointQuestion {
+  id: string;
+  text: string;
+  status: 'pending' | 'answering' | 'answered';
+  answer?: string;
+  answerSuggestions?: string[];
+}
+
+export interface InterviewCheckpoint {
+  summary: string;
+  questions: InterviewCheckpointQuestion[];
+  generatedAt: number;
 }

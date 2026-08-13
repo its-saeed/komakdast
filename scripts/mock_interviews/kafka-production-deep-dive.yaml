@@ -1,0 +1,74 @@
+# Kafka production deep-dive scenario for scripts/mock_interview.py.
+#
+# Recommended run:
+#   python scripts/mock_interview.py scripts/mock_interviews/kafka-production-deep-dive.yaml --interactive
+#
+# The questions progress through ordering, partitioning, concurrency, consistency,
+# backpressure, replay, and the candidate's ability to transfer adjacent experience.
+
+rate: 176
+pause_between: 10.0
+
+lines:
+  # Ordering
+  - text: >
+      Kafka only guarantees ordering within a partition, not across a topic. Why is that an
+      acceptable trade-off, and how would you decide what to key on?
+
+  - text: >
+      Chain reorgs mean the blockchain can hand you events out of the order you originally
+      saw them. How do you reconcile that with wanting per-account ordering?
+
+  # Partitioning
+  - text: >
+      How would you choose a partition key for a topic, and what goes wrong if you choose
+      badly?
+
+  - text: >
+      If partition count is your ceiling for parallelism, how do you decide how many to
+      provision upfront?
+
+  # Concurrency
+  - text: >
+      If you process a batch of Kafka messages concurrently instead of sequentially, what
+      breaks, and how do you fix it?
+
+  - text: >
+      Where in your own systems have you deliberately chosen sequential processing over
+      concurrent, and why?
+
+  # Consistency
+  - text: >
+      Kafka has an exactly-once mode. Why doesn't that solve the consistency problem once
+      your consumer writes to an external database like Postgres?
+
+  - text: >
+      Walk me through what acks=all and min.insync.replicas actually guarantee, and where
+      people get that config wrong.
+
+  # Backpressure
+  - text: >
+      How does Kafka handle a slow consumer, and what actually happens if it stays slow for
+      a long time?
+
+  - text: >
+      You've worked on a system where you couldn't ask the data source to slow down at all.
+      Walk me through that.
+
+  # Replay
+  - text: >
+      When and why would you replay a Kafka topic from an earlier offset, and what has to be
+      true for that to be safe?
+
+  - text: >
+      Your indexer has to replay after a reorg. How is that different from a normal Kafka
+      replay?
+
+  # Cross-cutting
+  - text: >
+      You don't have direct Kafka experience. Why should I be confident you'd ramp up
+      quickly?
+
+  - text: >
+      What do you think would be hardest for you in the first month working with Kafka in
+      production?

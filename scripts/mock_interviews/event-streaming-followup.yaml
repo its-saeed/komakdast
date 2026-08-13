@@ -1,0 +1,105 @@
+# Scenario derived from a real recruiter follow-up screening call, testing coverage across
+# every concept the recruiter (Jamie) named before agreeing to a call: direct experience with
+# Kafka/Pulsar/Kinesis, then - if none - ordering, partitioning, concurrency, consistency,
+# backpressure, and replay. The candidate's own email reply named specific systems (Fuel
+# Labs' O2 event indexing pipeline, a RocksDB-to-PostgreSQL migration, a C++ deep packet
+# inspection system, and Vocinity's real-time audio pipeline) - a real interviewer would
+# drill into those claims rather than ask the concepts in the abstract, so this scenario does
+# the same.
+#
+# Recommended run:
+#   python scripts/mock_interview.py scripts/mock_interviews/event-streaming-followup.yaml --interactive
+#
+# What to verify:
+#   - Lines 2-4 are one multipart question (ordering + partitioning + replay, all anchored to
+#     the O2 pipeline). Extract once and confirm one complete question, not three.
+#   - Lines 6-7 are one multipart question (thread partitioning + stream-reassembly ordering,
+#     anchored to the DPI system). Same check.
+#   - Line 9 alone should probe consistency/idempotency specifically - a distinct question
+#     from the ordering/partitioning cluster above it, not merged into it (topic changed,
+#     longer pause before it).
+#   - Lines 11-12 are one multipart question on backpressure (DPI bounded queues + Vocinity
+#     audio jitter together).
+#   - Line 14 is a judgment/trade-off question, not a coding question - use it to check the
+#     answer stays concise and doesn't force an unwanted code sample or Mermaid diagram.
+#   - By the end, every concept Jamie's email named (Kafka/Pulsar/Kinesis, ordering,
+#     partitioning, concurrency, consistency, backpressure, replay) should have been asked
+#     about at least once - a good check that nothing on his list got dropped.
+
+rate: 176
+pause_between: 9.0
+
+lines:
+  # Opening: mirrors the real email's framing - direct experience question first.
+  - text: >
+      Thanks for that reply, it's exactly the kind of context I was after. Before we get into
+      the specifics, let's start where I did in my email - any hands-on production experience
+      with Kafka, Pulsar, Kinesis, or a similar event streaming platform, even if it wasn't the
+      primary system you owned?
+    pause_after: 10.0
+
+  # Multipart cluster 1: ordering + partitioning + replay, anchored to the O2 pipeline claim.
+  - text: >
+      Let's dig into the O2 event indexing pipeline then, since that's the closest analog.
+      You mentioned ordering is non-negotiable there and that you use block height plus log
+      index instead of a Kafka-style offset.
+    pause_after: 2.0
+
+  - text: >
+      Walk me through how that ordering is actually enforced end to end - is it a single
+      ordered stream, or is work partitioned across consumers in a way that could reorder
+      events relative to each other?
+    pause_after: 2.5
+
+  - text: >
+      And you said reorgs force replay from an earlier checkpoint - how do you pick that
+      checkpoint, and what stops replayed events from being processed differently the second
+      time around?
+    pause_after: 12.0
+
+  # Multipart cluster 2: concurrency, anchored to the DPI system claim.
+  - text: >
+      Different system now - the deep packet inspection work in C++. You said flows were
+      partitioned across worker threads by connection tuple, with stream reassembly
+      preserving ordering under out-of-order arrival.
+    pause_after: 2.0
+
+  - text: >
+      What happens when packets for the same connection land on different threads anyway - a
+      hash collision, a NIC re-steering flows mid-connection - and separately, how did you
+      reason about the memory bound on buffered out-of-order segments waiting to be reordered?
+    pause_after: 12.0
+
+  # Consistency, standalone - deliberately after a topic change and a longer pause so it
+  # shouldn't get merged with the concurrency cluster above it.
+  - text: >
+      Back on the O2 side - you called out idempotent writes as how you get exactly-once
+      effects rather than, in your words, wishful thinking. What actually makes a write there
+      idempotent - is it a natural property of the operation, or something you had to design
+      in deliberately?
+    pause_after: 11.0
+
+  # Multipart cluster 3: backpressure, anchored to two of the candidate's own examples at once.
+  - text: >
+      Two more of my list, and they're related enough to ask together. First, the DPI system's
+      bounded queues with an explicit drop policy - what actually got dropped under load, and
+      how did you decide that was the right thing to sacrifice?
+    pause_after: 2.0
+
+  - text: >
+      And separately, at Vocinity, you said backpressure and jitter were essentially the whole
+      problem for real-time audio - concretely, what did your system do when the consumer
+      couldn't keep up: drop audio, buffer it, or something else?
+    pause_after: 13.0
+
+  # Judgment/trade-off question - not a coding prompt, tests the answer stays concise here.
+  - text: >
+      Last one on this topic - given everything you've just described, do you see the
+      block-height-and-log-index approach as a deliberate choice over adopting something like
+      Kafka or Pulsar for O2, or is it more that the system grew that way and a real broker is
+      still on the table?
+    pause_after: 10.0
+
+  # Closing/logistics - should be ignored by extraction.
+  - text: "That's really helpful, thank you. I think this gives me what I need - let's get some time on the calendar to go deeper with the team."
+    pause_after: 4.0

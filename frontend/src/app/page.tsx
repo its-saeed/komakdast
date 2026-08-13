@@ -12,6 +12,7 @@ import { StatusOverlays } from '@/app/_components/StatusOverlays';
 import Analytics from '@/lib/analytics';
 import { SettingsModals } from './_components/SettingsModal';
 import { AiResponsePanel } from '@/components/AiResponsePanel';
+import { LiveTranscriptDock } from '@/components/LiveTranscriptDock';
 import { useModalState } from '@/hooks/useModalState';
 import { useRecordingStateSync } from '@/hooks/useRecordingStateSync';
 import { useRecordingStart } from '@/hooks/useRecordingStart';
@@ -188,11 +189,6 @@ export default function Home() {
 
   // Computed values using global status
   const isProcessingStop = status === RecordingStatus.PROCESSING_TRANSCRIPTS || isProcessing;
-  const latestTranscript = transcripts
-    .slice()
-    .reverse()
-    .find(transcript => transcript.kind !== 'ai_answer' && transcript.text.trim().length > 0);
-
   return (
     <motion.div
       initial={{ opacity: 0, y: 20 }}
@@ -216,8 +212,8 @@ export default function Home() {
         onDelete={deleteRecoverableMeeting}
         onLoadPreview={loadMeetingTranscripts}
       />
-      <div className="relative flex min-h-0 flex-1 overflow-hidden bg-white">
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden pb-24">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <section
             id="interview-monitor-panel"
             className="min-h-0 flex-1 overflow-hidden bg-white"
@@ -231,22 +227,12 @@ export default function Home() {
         {(hasMicrophone || isRecording) &&
           status !== RecordingStatus.PROCESSING_TRANSCRIPTS &&
           status !== RecordingStatus.SAVING && (
-            <div className="fixed bottom-3 left-0 right-0 z-10 px-3">
+            <footer className="relative z-10 shrink-0 border-t border-slate-200 bg-slate-50/95 px-3 py-2.5 backdrop-blur-sm">
               <div className="flex flex-col items-center gap-2">
-                <div
-                  className="flex w-full max-w-3xl items-center gap-2 rounded-lg bg-slate-900/95 px-3 py-1.5 text-white shadow-lg"
-                  role="status"
-                  aria-label="Latest live transcription"
-                >
-                  <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.08em] text-blue-300">
-                    Transcript
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-xs text-slate-100">
-                    {recordingState.isRecording
-                      ? latestTranscript?.text ?? 'Listening for speech…'
-                      : 'Live transcription will appear here.'}
-                  </span>
-                </div>
+                <LiveTranscriptDock
+                  transcripts={transcripts}
+                  isRecording={recordingState.isRecording}
+                />
                 <div className="flex w-full justify-center overflow-x-auto pb-0.5">
                   <RecordingControls
                     isRecording={recordingState.isRecording}
@@ -265,7 +251,7 @@ export default function Home() {
                   />
                 </div>
               </div>
-            </div>
+            </footer>
           )}
 
         {/* Status Overlays - Processing and Saving */}

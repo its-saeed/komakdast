@@ -42,10 +42,12 @@ the scenario or line level, or pass `--voice`, to override it. List installed vo
    exercise that).
 4. Stop the recording and review the results.
 
-By default lines auto-advance after their `pause_after`. Pass `--interactive`/`-i` to control
-pacing by hand instead - after each line it waits for a command: Enter/`n` = next, `b` = back,
-`r` = repeat the current line, a number = jump to that line, `q` = quit. Useful for pausing on
-a line while you check the app's reaction, or replaying one without restarting the scenario.
+By default lines auto-advance after their `pause_after`. In a terminal, the player shows the
+active question, voice and timing settings, overall progress, the next-question preview, and a
+live pause countdown. Pass `--interactive`/`-i` to control pacing by hand with single-key input:
+Space/Enter/Right Arrow = next, `b`/Left Arrow = back, `r` = replay, a line number = jump, and
+`q` = quit. Multi-digit line numbers are accepted automatically after a short pause. The UI
+falls back to plain line-by-line output when its output is redirected or `NO_COLOR` is set.
 
 The script is standalone - it doesn't control Meetily directly, just plays audio for it to
 pick up.

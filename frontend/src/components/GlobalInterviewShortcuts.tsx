@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { AlertTriangle, Camera, Loader2, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -16,11 +17,16 @@ import {
 import { useRecordingState } from '@/contexts/RecordingStateContext';
 import { useTranscripts } from '@/contexts/TranscriptContext';
 import {
+  AI_OVERLAY_ACTION_EVENT,
+  buildAiOverlayTranscriptLines,
+  enforceAiOverlayWindowMode,
   hideAiAnswerOverlay,
   moveAiAnswerOverlay,
   scrollAiAnswerOverlay,
   showAiAnswerOverlay,
+  setAiAnswerOverlayStatus,
   toggleAiAnswerOverlayClickThrough,
+  type AiOverlayAction,
 } from '@/lib/ai-overlay';
 import {
   INTERVIEW_SHORTCUTS_CHANGED_EVENT,
@@ -41,12 +47,20 @@ interface FailedScreenshotCapture {
   error: string;
 }
 
+let shortcutRegistrationQueue: Promise<void> = Promise.resolve();
+
+function enqueueShortcutRegistration(task: () => Promise<void>): Promise<void> {
+  shortcutRegistrationQueue = shortcutRegistrationQueue.then(task, task);
+  return shortcutRegistrationQueue;
+}
+
 export function GlobalInterviewShortcuts() {
   const recordingState = useRecordingState();
   const {
     transcripts,
     detectedQuestions,
     extractAndAnswerNow,
+    answerQuestionDirectly,
     answerFromScreenshot,
     answerDetectedQuestion,
     isExtracting,
@@ -59,12 +73,14 @@ export function GlobalInterviewShortcuts() {
   const [screenshotRecoveryAction, setScreenshotRecoveryAction] = useState<'retry' | 'recapture' | null>(null);
   const [capturedImageSize, setCapturedImageSize] = useState<string | null>(null);
   const screenshotCaptureInFlightRef = useRef(false);
+  const directAnswerInFlightRef = useRef(false);
   const actionStateRef = useRef({
     isRecording: recordingState.isRecording,
     isExtracting,
     transcripts,
     detectedQuestions,
     extractAndAnswerNow,
+    answerQuestionDirectly,
     answerFromScreenshot,
     answerDetectedQuestion,
   });
@@ -76,12 +92,14 @@ export function GlobalInterviewShortcuts() {
       transcripts,
       detectedQuestions,
       extractAndAnswerNow,
+      answerQuestionDirectly,
       answerFromScreenshot,
       answerDetectedQuestion,
     };
   }, [
     answerDetectedQuestion,
     answerFromScreenshot,
+    answerQuestionDirectly,
     detectedQuestions,
     extractAndAnswerNow,
     isExtracting,
@@ -161,6 +179,74 @@ export function GlobalInterviewShortcuts() {
     }
   };
 
+  const runExtractAndAnswer = useCallback(async () => {
+    const current = actionStateRef.current;
+    if (!current.isRecording) {
+      await setAiAnswerOverlayStatus({
+        state: 'error',
+        message: 'Start an interview before extracting a question.',
+      });
+      toast.info('Start an interview before using Extract & Answer.');
+      return;
+    }
+    if (current.isExtracting) return;
+
+    await setAiAnswerOverlayStatus({
+      state: 'extracting',
+      message: 'Finding the newest complete question…',
+    });
+    try {
+      await current.extractAndAnswerNow();
+    } catch (error) {
+      await setAiAnswerOverlayStatus({
+        state: 'error',
+        message: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+  }, []);
+
+  const runDirectAnswer = useCallback(async (question: string) => {
+    const current = actionStateRef.current;
+    if (!current.isRecording) {
+      await setAiAnswerOverlayStatus({
+        state: 'error',
+        message: 'Start an interview before asking about a transcript line.',
+      });
+      toast.info('Start an interview before asking about a transcript line.');
+      return;
+    }
+    if (current.isExtracting || directAnswerInFlightRef.current || !question.trim()) return;
+
+    directAnswerInFlightRef.current = true;
+    try {
+      await current.answerQuestionDirectly(question);
+    } catch {
+      // TranscriptContext reports the model error in both the overlay and the main window.
+    } finally {
+      directAnswerInFlightRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
+
+    const unlisten = listen<AiOverlayAction>(AI_OVERLAY_ACTION_EVENT, event => {
+      if (event.payload.type === 'extract-and-answer') {
+        void runExtractAndAnswer();
+      } else if (event.payload.type === 'ask-transcript-line') {
+        void runDirectAnswer(event.payload.question);
+      } else if (event.payload.type === 'overlay-ready') {
+        void enforceAiOverlayWindowMode();
+      } else if (event.payload.type === 'hide-overlay') {
+        void hideAiAnswerOverlay();
+      }
+    });
+    return () => {
+      void unlisten.then(dispose => dispose());
+    };
+  }, [runDirectAnswer, runExtractAndAnswer]);
+
   useEffect(() => {
     if (!settings.enabled || typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
 
@@ -172,12 +258,7 @@ export function GlobalInterviewShortcuts() {
       try {
         switch (action) {
           case 'extractAndAnswer':
-            if (!current.isRecording) {
-              toast.info('Start an interview before using Extract & Answer.');
-              return;
-            }
-            if (current.isExtracting) return;
-            await current.extractAndAnswerNow();
+            await runExtractAndAnswer();
             return;
           case 'askAgain': {
             const latestQuestion = current.detectedQuestions
@@ -231,18 +312,24 @@ export function GlobalInterviewShortcuts() {
             const latestAnswer = current.transcripts
               .filter(transcript => transcript.kind === 'ai_answer')
               .at(-1);
-            if (!latestAnswer) {
-              toast.info('There is no AI response to show yet.');
-              return;
-            }
             await showAiAnswerOverlay({
-              answer: latestAnswer.text,
-              question: latestAnswer.question_context,
+              answer: latestAnswer?.text,
+              question: latestAnswer?.question_context,
+              transcript: buildAiOverlayTranscriptLines(current.transcripts),
             });
             return;
           }
-          case 'moveOverlay':
-            if (!await moveAiAnswerOverlay()) toast.info('Open the answer overlay first.');
+          case 'moveOverlayLeft':
+            if (!await moveAiAnswerOverlay('left')) toast.info('Open the answer overlay first.');
+            return;
+          case 'moveOverlayDown':
+            if (!await moveAiAnswerOverlay('down')) toast.info('Open the answer overlay first.');
+            return;
+          case 'moveOverlayUp':
+            if (!await moveAiAnswerOverlay('up')) toast.info('Open the answer overlay first.');
+            return;
+          case 'moveOverlayRight':
+            if (!await moveAiAnswerOverlay('right')) toast.info('Open the answer overlay first.');
             return;
           case 'hideOverlay':
             await hideAiAnswerOverlay();
@@ -271,17 +358,19 @@ export function GlobalInterviewShortcuts() {
     };
 
     const registerShortcuts = async () => {
-      const { register } = await import('@tauri-apps/plugin-global-shortcut');
+      if (cancelled) return;
+
+      const { register, unregister } = await import('@tauri-apps/plugin-global-shortcut');
       const failures: string[] = [];
 
       for (const [action, shortcut] of Object.entries(settings.bindings)) {
-        if (cancelled || !shortcut) break;
+        if (cancelled) break;
+        if (!shortcut) continue;
         try {
           await register(shortcut, event => {
             if (event.state === 'Pressed') void handleAction(action as InterviewShortcutAction);
           });
           if (cancelled) {
-            const { unregister } = await import('@tauri-apps/plugin-global-shortcut');
             await unregister(shortcut);
             break;
           }
@@ -299,17 +388,21 @@ export function GlobalInterviewShortcuts() {
       }
     };
 
-    void registerShortcuts();
+    void enqueueShortcutRegistration(registerShortcuts);
 
     return () => {
       cancelled = true;
-      if (registered.length > 0) {
-        void import('@tauri-apps/plugin-global-shortcut')
-          .then(({ unregister }) => unregister(registered))
-          .catch(error => console.error('[Shortcuts] Failed to unregister shortcuts:', error));
-      }
+      void enqueueShortcutRegistration(async () => {
+        if (registered.length === 0) return;
+        try {
+          const { unregister } = await import('@tauri-apps/plugin-global-shortcut');
+          await unregister(registered);
+        } catch (error) {
+          console.error('[Shortcuts] Failed to unregister shortcuts:', error);
+        }
+      });
     };
-  }, [settings]);
+  }, [runExtractAndAnswer, settings]);
 
   return (
     <Dialog open={isFailureDialogOpen} onOpenChange={handleFailureDialogOpenChange}>

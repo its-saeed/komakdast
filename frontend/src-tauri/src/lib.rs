@@ -617,6 +617,7 @@ pub fn run() {
             // Interview Ask commands
             summary::interview_commands::ask_interview_question,
             summary::interview_commands::summarize_transcript_chunk,
+            summary::interview_commands::summarize_interview_so_far,
             summary::interview_commands::extract_interview_questions,
             summary::interview_commands::extract_and_answer_interview_question,
             summary::interview_commands::answer_detected_question,

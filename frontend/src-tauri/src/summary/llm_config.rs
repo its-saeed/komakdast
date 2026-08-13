@@ -64,28 +64,33 @@ pub async fn resolve_llm_config(
     };
 
     // Get CustomOpenAI config if provider is CustomOpenAI
-    let (custom_openai_endpoint, custom_openai_api_key, custom_openai_max_tokens, custom_openai_temperature, custom_openai_top_p) =
-        if provider == LLMProvider::CustomOpenAI {
-            match SettingsRepository::get_custom_openai_config(pool).await {
-                Ok(Some(config)) => (
-                    Some(config.endpoint),
-                    config.api_key,
-                    config.max_tokens.map(|t| t as u32),
-                    config.temperature,
-                    config.top_p,
-                ),
-                Ok(None) => {
-                    return Err(
-                        "Custom OpenAI provider selected but no configuration found".to_string(),
-                    );
-                }
-                Err(e) => {
-                    return Err(format!("Failed to retrieve custom OpenAI config: {}", e));
-                }
+    let (
+        custom_openai_endpoint,
+        custom_openai_api_key,
+        custom_openai_max_tokens,
+        custom_openai_temperature,
+        custom_openai_top_p,
+    ) = if provider == LLMProvider::CustomOpenAI {
+        match SettingsRepository::get_custom_openai_config(pool).await {
+            Ok(Some(config)) => (
+                Some(config.endpoint),
+                config.api_key,
+                config.max_tokens.map(|t| t as u32),
+                config.temperature,
+                config.top_p,
+            ),
+            Ok(None) => {
+                return Err(
+                    "Custom OpenAI provider selected but no configuration found".to_string()
+                );
             }
-        } else {
-            (None, None, None, None, None)
-        };
+            Err(e) => {
+                return Err(format!("Failed to retrieve custom OpenAI config: {}", e));
+            }
+        }
+    } else {
+        (None, None, None, None, None)
+    };
 
     // For CustomOpenAI, use its API key (if any) instead of the empty string
     let final_api_key = if provider == LLMProvider::CustomOpenAI {
@@ -105,6 +110,20 @@ pub async fn resolve_llm_config(
     })
 }
 
+/// Resolves the user's regular meeting-summary model, ignoring interview-specific
+/// overrides. Interview checkpoints deliberately use this model because they summarize
+/// the conversation as a whole rather than answer one question.
+pub async fn resolve_summary_llm_config(
+    pool: &SqlitePool,
+) -> Result<(ResolvedLlmConfig, String), String> {
+    let setting = SettingsRepository::get_model_config(pool)
+        .await
+        .map_err(|e| format!("Failed to load model configuration: {e}"))?
+        .ok_or_else(|| "No summary model configured. Set one in Settings.".to_string())?;
+    let resolved = resolve_llm_config(pool, &setting.provider).await?;
+    Ok((resolved, setting.model))
+}
+
 /// Resolves the provider/model config for interview mode's Ask feature: either the user's
 /// regular meeting-summary model (default), or an independent override configured in
 /// Settings > Interview.
@@ -116,12 +135,7 @@ pub async fn resolve_interview_llm_config(
         .map_err(|e| format!("Failed to load interview settings: {e}"))?;
 
     if interview_settings.use_summary_model {
-        let setting = SettingsRepository::get_model_config(pool)
-            .await
-            .map_err(|e| format!("Failed to load model configuration: {e}"))?
-            .ok_or_else(|| "No summary model configured. Set one in Settings.".to_string())?;
-        let resolved = resolve_llm_config(pool, &setting.provider).await?;
-        Ok((resolved, setting.model))
+        resolve_summary_llm_config(pool).await
     } else {
         let provider = interview_settings
             .provider
@@ -136,8 +150,7 @@ pub async fn resolve_interview_llm_config(
             .as_deref()
             .filter(|m| !m.trim().is_empty())
             .ok_or_else(|| {
-                "Interview mode model not configured. Set one in Settings > Interview."
-                    .to_string()
+                "Interview mode model not configured. Set one in Settings > Interview.".to_string()
             })?
             .to_string();
         let resolved = resolve_llm_config(pool, provider).await?;

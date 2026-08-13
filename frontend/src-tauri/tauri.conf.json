@@ -68,6 +68,11 @@
                         "clipboard-manager:allow-read-text",
                         "global-shortcut:allow-register",
                         "global-shortcut:allow-unregister",
+                        "core:window:allow-show",
+                        "core:window:allow-hide",
+                        "core:window:allow-set-position",
+                        "core:window:allow-set-always-on-top",
+                        "core:window:allow-set-ignore-cursor-events",
                         {
                             "identifier": "fs:scope",
                             "allow": [
@@ -94,7 +99,7 @@
                 },
                 {
                     "identifier": "ai-overlay",
-                    "description": "Restricted permissions for the macOS AI answer overlay",
+                    "description": "Restricted permissions for the macOS interview copilot overlay",
                     "windows": [
                         "ai-overlay"
                     ],
@@ -104,6 +109,9 @@
                     "permissions": [
                         "core:event:default",
                         "core:window:default",
+                        "core:window:allow-hide",
+                        "core:window:allow-set-always-on-top",
+                        "core:window:allow-start-resize-dragging",
                         "core:window:allow-set-content-protected"
                     ]
                 }

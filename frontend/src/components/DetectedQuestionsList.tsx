@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp, Loader2, Paperclip, RefreshCw, Sparkles, X } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranscripts } from '@/contexts/TranscriptContext';
-import { AiAnswerCard, AiAnswerOverlayButton } from '@/components/AiAnswerCard';
+import { AiAnswerCard } from '@/components/AiAnswerCard';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -102,11 +102,6 @@ export function DetectedQuestionsList({ questions }: DetectedQuestionsListProps)
                       )}
                       {isAnswering ? 'Asking…' : 'Ask again'}
                     </button>
-                    <AiAnswerOverlayButton
-                      answer={question.answer as string}
-                      questionContext={question.text}
-                      className="h-9 border-white/20 bg-white/10 text-white hover:bg-white/15 hover:text-white focus-visible:ring-blue-400 focus-visible:ring-offset-0"
-                    />
                     <button
                       type="button"
                       onClick={() => setExpandedAnswerId(isExpanded ? null : question.id)}
@@ -174,13 +169,32 @@ export function DetectedQuestionsList({ questions }: DetectedQuestionsListProps)
             </div>
 
             {isExpanded && question.answer && (
-              <div className={`px-4 py-3 md:px-5 md:py-4 ${isAnswering ? 'opacity-60' : ''}`}>
+              <div className="px-4 py-3 md:px-5 md:py-4">
                 <AiAnswerCard
                   answer={question.answer}
-                  questionContext={question.text}
-                  showOverlayAction={false}
-                  isStreaming={isAnswering}
+                  isStreaming={isAnswering && !question.refinement}
+                  answerSuggestions={question.refinement ? [] : question.answerSuggestions}
+                  suggestionsDisabled={isAnswering}
+                  onSuggestion={(instruction) => void answerDetectedQuestion(question.id, undefined, instruction)}
                 />
+                {question.refinement && (
+                  <section className="mt-5 rounded-r-lg border-l-2 border-blue-300 bg-blue-50/60 px-4 py-3" aria-label="Improved answer">
+                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-blue-700">
+                      Improved answer
+                    </p>
+                    <p className="mb-3 max-w-[70ch] text-sm font-semibold leading-snug text-slate-900">
+                      {question.refinement.instruction}
+                    </p>
+                    <AiAnswerCard
+                      answer={question.refinement.answer}
+                      embedded
+                      isStreaming={isAnswering}
+                      answerSuggestions={question.refinement.suggestions}
+                      suggestionsDisabled={isAnswering}
+                      onSuggestion={(instruction) => void answerDetectedQuestion(question.id, undefined, instruction)}
+                    />
+                  </section>
+                )}
               </div>
             )}
           </article>

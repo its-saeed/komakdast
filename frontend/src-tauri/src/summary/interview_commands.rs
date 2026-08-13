@@ -16,7 +16,8 @@ use crate::repo_index::query::fetch_repo_context;
 use crate::state::AppState;
 use crate::summary::llm_client::{generate_summary, generate_summary_streaming};
 use crate::summary::llm_config::{
-    resolve_extraction_llm_config, resolve_interview_llm_config, resolve_vision_llm_config,
+    resolve_extraction_llm_config, resolve_interview_llm_config, resolve_summary_llm_config,
+    resolve_vision_llm_config,
 };
 use crate::summary::processor::clean_llm_markdown_output;
 use crate::summary::vision_client::extract_question_from_image;
@@ -25,11 +26,14 @@ use crate::summary::vision_client::extract_question_from_image;
 /// LLM, since the last question is virtually always near the end and this keeps Ask
 /// well within context limits for smaller/local models.
 const MAX_TRANSCRIPT_CHARS: usize = 12_000;
+const MAX_CHECKPOINT_TRANSCRIPT_CHARS: usize = 24_000;
 
 /// Resume text longer than this is truncated (keeping the head, where name/summary/most
 /// recent experience conventionally sit) before being spliced into a prompt, so a single
 /// "Answer with Resume" call's token budget stays bounded regardless of source file size.
 const MAX_RESUME_CONTEXT_CHARS: usize = 8_000;
+const MAX_SESSION_CONTEXT_CHARS: usize = 8_000;
+const MAX_CONVERSATION_HISTORY_CHARS: usize = 6_000;
 
 /// Default persona/domain instruction, editable by the user in Settings > Interview.
 const ASK_SYSTEM_PROMPT_PREFIX_DEFAULT: &str =
@@ -38,16 +42,25 @@ const ASK_SYSTEM_PROMPT_PREFIX_DEFAULT: &str =
 /// Fixed find-and-answer-as-JSON contract. Always appended last, after the (possibly
 /// user-edited) persona text, so JSON parsing stays reliable regardless of what the
 /// user writes above it.
-const ASK_JSON_INSTRUCTIONS: &str = r#"You are given a transcript excerpt from a live conversation. Find the LAST question asked by any speaker and answer it concisely and helpfully, using the persona/context above if provided. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"question": "<the question text>", "answer": "<your answer>"}. If no question is present anywhere in the transcript, respond exactly with: {"question": null, "answer": null}"#;
+const ASK_JSON_INSTRUCTIONS: &str = r#"You are given a transcript excerpt from a live conversation. Find the LAST question asked by any speaker and answer it concisely and helpfully, using the persona/context above if provided. A short request containing a contextual reference such as "that", "this", "it", "those", "the same", "walk me through that", or "tell me more" is NOT a complete question when its antecedent is visible in nearby transcript lines. Resolve the reference from the preceding setup—including declarative statements—and return a self-contained reconstructed question. For example, "You've worked on a system where you couldn't ask the data source to slow down at all" followed by "Walk me through that" must become "Walk me through a system you've worked on where you couldn't ask the data source to slow down at all", never merely "Walk me through that". Likewise, "Your indexer has to replay after a reorg" followed by "How is that different from a normal Kafka replay?" must become "How is an indexer replay after a reorg different from a normal Kafka replay?" Also suggest 2 or 3 short actions the candidate can use to improve this answer while interviewing, such as explaining a key point, adding a concrete example, clarifying a trade-off, or making the answer easier to say aloud. Tailor every action to this answer, phrase it as a concise imperative label, and never suggest researching or changing to a new topic. Each label must be no longer than 60 characters. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"question": "<the complete self-contained question>", "answer": "<your answer>", "answer_suggestions": ["<improvement action>", "<improvement action>"]}. If no question is present anywhere in the transcript, respond exactly with: {"question": null, "answer": null, "answer_suggestions": []}"#;
 
 /// Fixed instruction for answering a single, already-known question directly (used by
 /// screenshot extraction, where the question was already read from the image) — plain
 /// text response, no JSON, since there's no "find the question" step to verify.
-const ASK_SPECIFIC_QUESTION_INSTRUCTIONS: &str = "Answer the specific question given below concisely and helpfully, using the persona/context above if provided. Use the transcript excerpt as optional supporting context only if relevant - the question itself is authoritative. Respond with just the answer in Markdown: no JSON and no restating the question. Fenced code blocks and a Mermaid block are allowed when the answer guidelines call for them; never wrap the entire response in one code fence.";
+const ASK_SPECIFIC_QUESTION_INSTRUCTIONS: &str = r#"Answer the specific question given below concisely and helpfully, using the persona/context above if provided. Use the transcript excerpt as optional supporting context only if relevant - the question itself is authoritative. Respond with the answer in Markdown: no JSON and no restating the question. Fenced code blocks and a Mermaid block are allowed when the answer guidelines call for them; never wrap the entire response in one code fence.
+
+After the answer, append exactly one HTML comment in this form:
+<!-- answer_suggestions: ["Explain the key trade-off", "Add a concrete example"] -->
+Include 2 or 3 short actions the candidate can use to improve this answer while interviewing. Tailor them to the answer and phrase each as a concise imperative label, such as explaining a key point, adding a concrete example, clarifying a trade-off, or making the answer easier to say aloud. Never suggest researching or changing to a new topic. Keep each label under 60 characters. Do not mention or explain this metadata comment."#;
 
 /// System prompt for the rolling-summary compression step used on long interviews (see
 /// `summarize_transcript_chunk`). Plain text response, no JSON.
 const ROLLING_SUMMARY_SYSTEM_PROMPT: &str = "You are compressing a running interview transcript into a concise summary for later reference. Preserve every distinct question asked and the key points of each answer given. Be terse - this summary will be combined with more recent raw transcript text, not read on its own. Respond in plain text only: no markdown code fences, no headers, no preamble.";
+
+/// Structured checkpoint contract for the explicit "Summarize so far" action. Unlike the
+/// incremental extraction flow, this always reviews the entire supplied interview context
+/// and returns every distinct question that can still be answered independently.
+const INTERVIEW_CHECKPOINT_JSON_INSTRUCTIONS: &str = r#"Review the interview transcript so far. Produce a concise, practical summary of the discussion and extract every distinct substantive interview question or request that has been asked. Reconstruct each question as complete, self-contained text: resolve contextual references such as "that", "this", and "it" from nearby setup lines, and combine connected multi-part questions when they form one line of inquiry. Preserve the interviewer's technical wording where useful. Ignore greetings, acknowledgements, logistics, and filler. Do not answer any question. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"summary": "<concise markdown summary>", "questions": ["<complete self-contained question>"]}. Return questions in the order they were first asked and do not include duplicates."#;
 
 /// Fixed find-questions-as-JSON contract for `extract_interview_questions`. Manually
 /// triggered (an "Extract Questions" button, not a background timer) over the WHOLE
@@ -57,11 +70,13 @@ const ROLLING_SUMMARY_SYSTEM_PROMPT: &str = "You are compressing a running inter
 /// between segments at once; splitting extraction into smaller per-segment/per-turn calls
 /// (tried and abandoned) blinds each call to the others and defeats grouping whenever a
 /// natural pause separates two related follow-ups, which is common in real speech.
-const EXTRACT_QUESTIONS_JSON_INSTRUCTIONS: &str = r#"You are given the interviewer's transcript since the candidate last requested extraction - potentially several minutes of it, one line per speech segment, each prefixed with its timestamp in [mm:ss] format (time since the interview started). Using the interview persona/context given above, find every distinct GROUP of question(s) the interviewer asked in this window: technical questions, behavioral questions, requests to explain/design/code something, and follow-ups on the candidate's background all count, even if casually phrased. Timestamps are your PRIMARY signal for grouping, not wording: if consecutive lines are only a few seconds apart (roughly under 10 seconds) and on the same general topic, combine them into ONE item by default - do this even when each line is its own grammatically-complete sentence and there is no "and"/"also"/other linking word joining them, since real speech often asks connected follow-ups as separate short sentences with brief pauses, not one run-on sentence. For example, three separate lines like "[00:03] How would you design a rate limiter?", "[00:09] What trade-offs would you consider?", "[00:15] How would you test it?" are three parts of ONE connected line of questioning (same topic, only a few seconds apart each) and MUST be returned as a SINGLE combined item, never as three. Only start a new item when the topic clearly changes, or there is a large time gap (tens of seconds or more) with unrelated conversation in between. For each item, write out the COMPLETE combined question text, preserving every part and the interviewer's technical wording (you may smooth out disfluencies and transcription noise, and drop the timestamps themselves from the output text). Ignore statements, acknowledgements, filler, small talk, and pure logistics (e.g. "can you hear me?", "let's take a break"). You may also be given a list of PENDING questions already detected but not yet answered - do not re-report one of those unless this window adds new related content to it. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"questions": [{"text": "<complete combined question text>"}]}. If nothing was asked, respond exactly with: {"questions": []}"#;
+const EXTRACT_QUESTIONS_JSON_INSTRUCTIONS: &str = r#"You are given the interviewer's transcript since the candidate last requested extraction - potentially several minutes of it, one line per speech segment, each prefixed with its timestamp in [mm:ss] format (time since the interview started). Using the interview persona/context given above, find every distinct GROUP of question(s) the interviewer asked in this window: technical questions, behavioral questions, requests to explain/design/code something, and follow-ups on the candidate's background all count, even if casually phrased. Timestamps are your PRIMARY signal for grouping, not wording: if consecutive lines are only a few seconds apart (roughly under 10 seconds) and on the same general topic, combine them into ONE item by default - do this even when each line is its own grammatically-complete sentence and there is no "and"/"also"/other linking word joining them, since real speech often asks connected follow-ups as separate short sentences with brief pauses, not one run-on sentence. For example, three separate lines like "[00:03] How would you design a rate limiter?", "[00:09] What trade-offs would you consider?", "[00:15] How would you test it?" are three parts of ONE connected line of questioning (same topic, only a few seconds apart each) and MUST be returned as a SINGLE combined item, never as three. A short follow-up containing a contextual reference such as "that", "this", "it", "those", "the same", "walk me through that", or "tell me more" is NOT complete by itself. Resolve its antecedent from nearby lines, including declarative setup. For example, "[00:30] You've worked on a system where you couldn't ask the data source to slow down at all" followed by "[00:35] Walk me through that" must be returned as "Walk me through a system you've worked on where you couldn't ask the data source to slow down at all", never merely "Walk me through that". Another required case: "[00:08] Your indexer has to replay after a reorg" followed by "[00:14] How is that different from a normal Kafka replay?" must be returned as "How is an indexer replay after a reorg different from a normal Kafka replay?" Only start a new item when the topic clearly changes, or there is a large time gap (tens of seconds or more) with unrelated conversation in between. For each item, write out the COMPLETE, SELF-CONTAINED combined question text with all contextual references resolved, preserving every part and the interviewer's technical wording (you may smooth out disfluencies and transcription noise, and drop the timestamps themselves from the output text). Ignore unrelated statements, acknowledgements, filler, small talk, and pure logistics (e.g. "can you hear me?", "let's take a break"), but never discard a statement that supplies the subject of a following request. You may also be given a list of PENDING questions already detected but not yet answered - do not re-report one of those unless this window adds new related content to it. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"questions": [{"text": "<complete self-contained question text>"}]}. If nothing was asked, respond exactly with: {"questions": []}"#;
+
+const EXTRACTION_EMPTY_RETRY_INSTRUCTIONS: &str = r#"The previous extraction pass returned no questions. Re-read the SAME untouched transcript carefully before confirming that result. Treat requests, imperatives, comparisons, and contextual follow-ups as questions even without a question mark. A final line may depend on a declarative setup line immediately before it; resolve references such as "that", "this", and "it" and return the complete self-contained question. Do not answer the question. Return the same strict questions JSON schema required above."#;
 
 /// Single-request counterpart to extraction followed by answering. The model reconstructs
 /// the newest complete question group and answers that exact group in the same JSON response.
-const EXTRACT_AND_ANSWER_JSON_INSTRUCTIONS: &str = r#"You are given the interviewer's transcript since the candidate last requested extraction, one line per speech segment, each prefixed with its timestamp in [mm:ss] format. Find the NEWEST distinct group of related question parts and answer it. Timestamps are your PRIMARY grouping signal: consecutive questions only a few seconds apart (roughly under 10 seconds) on the same topic are ONE compound question, even if each line is grammatically complete. Preserve every part and the interviewer's technical wording in the reconstructed question, while smoothing disfluencies and dropping timestamps. If the window contains multiple unrelated question groups, choose only the newest group. Ignore statements, acknowledgements, filler, small talk, and logistics. PENDING questions may be supplied as context; if the newest transcript extends one, reconstruct the full combined question before answering. Answer concisely and helpfully using the persona, session, transcript, and repository context when relevant. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"question": "<complete newest question>", "answer": "<answer>"}. If no question is present, respond exactly with: {"question": null, "answer": null}"#;
+const EXTRACT_AND_ANSWER_JSON_INSTRUCTIONS: &str = r#"You are given the interviewer's transcript since the candidate last requested extraction, one line per speech segment, each prefixed with its timestamp in [mm:ss] format. Find the NEWEST distinct group of related question parts and answer it. Timestamps are your PRIMARY grouping signal: consecutive questions only a few seconds apart (roughly under 10 seconds) on the same topic are ONE compound question, even if each line is grammatically complete. A short follow-up containing a contextual reference such as "that", "this", "it", "those", "the same", "walk me through that", or "tell me more" is NOT a complete question when its antecedent is visible nearby. Resolve the reference from preceding lines, including declarative setup, before answering. For example, "[00:30] You've worked on a system where you couldn't ask the data source to slow down at all" followed by "[00:35] Walk me through that" MUST become "Walk me through a system you've worked on where you couldn't ask the data source to slow down at all". Never return or answer only "Walk me through that" in this case. Preserve every part and the interviewer's technical wording in the reconstructed SELF-CONTAINED question, while smoothing disfluencies and dropping timestamps. If the window contains multiple unrelated question groups, choose only the newest group. Ignore unrelated statements, acknowledgements, filler, small talk, and logistics, but never discard a statement that supplies the subject of a following request. PENDING questions may be supplied as context; if the newest transcript extends one, reconstruct the full combined question before answering. Answer concisely and helpfully using the persona, session, transcript, and repository context when relevant. Also suggest 2 or 3 short actions the candidate can use to improve this answer while interviewing, such as explaining a key point, adding a concrete example, clarifying a trade-off, or making the answer easier to say aloud. Tailor every action to this answer, phrase it as a concise imperative label, and never suggest researching or changing to a new topic. Each label must be no longer than 60 characters. Respond with STRICT JSON only, no markdown code fences, in exactly this shape: {"question": "<complete self-contained newest question>", "answer": "<answer>", "answer_suggestions": ["<improvement action>", "<improvement action>"]}. If no question is present, respond exactly with: {"question": null, "answer": null, "answer_suggestions": []}"#;
 
 pub const DEFAULT_EXTRACTION_PROMPT_TEMPLATE: &str = r#"Act as an interview question detector for this role:
 {{role}}
@@ -244,6 +259,7 @@ fn assemble_system_prompt(
 pub struct InterviewAnswer {
     pub question_context: String,
     pub answer: String,
+    pub answer_suggestions: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -449,6 +465,50 @@ fn decode_partial_json_string(encoded: &str) -> (String, usize, bool) {
 struct AskLlmResponse {
     question: Option<String>,
     answer: Option<String>,
+    #[serde(default)]
+    answer_suggestions: Vec<String>,
+}
+
+fn normalize_answer_suggestions(suggestions: Vec<String>) -> Vec<String> {
+    let mut normalized = Vec::new();
+    for suggestion in suggestions {
+        let value = suggestion.trim();
+        if value.is_empty()
+            || value.chars().count() > 60
+            || normalized
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(value))
+        {
+            continue;
+        }
+        normalized.push(value.to_string());
+        if normalized.len() == 3 {
+            break;
+        }
+    }
+    normalized
+}
+
+fn split_answer_suggestions(raw: &str) -> (String, Vec<String>) {
+    const PREFIX: &str = "<!-- answer_suggestions:";
+    let cleaned = clean_llm_markdown_output(raw);
+    let Some(start) = cleaned.rfind(PREFIX) else {
+        return (cleaned, Vec::new());
+    };
+    let metadata = &cleaned[start + PREFIX.len()..];
+    let Some(end) = metadata.find("-->") else {
+        return (cleaned, Vec::new());
+    };
+    if !metadata[end + 3..].trim().is_empty() {
+        return (cleaned, Vec::new());
+    }
+    let Ok(suggestions) = serde_json::from_str::<Vec<String>>(metadata[..end].trim()) else {
+        return (cleaned, Vec::new());
+    };
+    (
+        cleaned[..start].trim_end().to_string(),
+        normalize_answer_suggestions(suggestions),
+    )
 }
 
 /// One question found by `extract_interview_questions`. `updates` is a legacy field from
@@ -465,6 +525,12 @@ pub struct ExtractedQuestionItem {
 #[derive(Debug, Deserialize)]
 struct ExtractQuestionsLlmResponse {
     questions: Vec<ExtractedQuestionItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InterviewCheckpoint {
+    pub summary: String,
+    pub questions: Vec<String>,
 }
 
 /// Best-effort repair for a JSON value that got cut off mid-generation - small local models
@@ -541,6 +607,54 @@ fn parse_extract_and_answer_response(cleaned: &str) -> Result<AskLlmResponse, se
     }
 }
 
+fn parse_interview_checkpoint(cleaned: &str) -> Result<InterviewCheckpoint, serde_json::Error> {
+    match serde_json::from_str::<InterviewCheckpoint>(cleaned) {
+        Ok(parsed) => Ok(parsed),
+        Err(original_err) => match repair_truncated_json(cleaned) {
+            Some(repaired) => {
+                serde_json::from_str::<InterviewCheckpoint>(&repaired).map_err(|_| original_err)
+            }
+            None => Err(original_err),
+        },
+    }
+}
+
+fn normalize_interview_checkpoint(mut checkpoint: InterviewCheckpoint) -> InterviewCheckpoint {
+    checkpoint.summary = checkpoint.summary.trim().to_string();
+    let mut questions = Vec::new();
+    for question in checkpoint.questions {
+        let question = question.trim();
+        if question.is_empty()
+            || questions
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(question))
+        {
+            continue;
+        }
+        questions.push(question.to_string());
+    }
+    checkpoint.questions = questions;
+    checkpoint
+}
+
+fn checkpoint_previous_questions_instruction(previous_questions: &[String]) -> String {
+    if previous_questions.is_empty() {
+        return "No questions have appeared in an earlier checkpoint. Return every distinct question asked so far.".to_string();
+    }
+
+    let questions = previous_questions
+        .iter()
+        .filter_map(|question| {
+            let question = question.trim();
+            (!question.is_empty()).then(|| format!("- {question}"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "The questions below were already shown in earlier checkpoints. Do not return them, paraphrases of them, or questions that are materially the same. The summary must still cover the full interview, but the questions array must contain only newly asked questions:\n{questions}"
+    )
+}
+
 #[cfg(test)]
 mod parse_questions_response_tests {
     use super::*;
@@ -582,6 +696,50 @@ mod parse_questions_response_tests {
         let parsed = parse_extract_and_answer_response(raw).expect("should parse");
         assert!(parsed.question.unwrap().contains("trade-offs"));
         assert!(parsed.answer.unwrap().contains("token bucket"));
+        assert!(parsed.answer_suggestions.is_empty());
+    }
+
+    #[test]
+    fn parses_and_normalizes_interview_checkpoint() {
+        let raw = r#"{"summary":"  Discussed event replay.  ","questions":["How does replay work?"," how does replay work? ",""]}"#;
+        let parsed = parse_interview_checkpoint(raw).expect("should parse");
+        let normalized = normalize_interview_checkpoint(parsed);
+        assert_eq!(normalized.summary, "Discussed event replay.");
+        assert_eq!(normalized.questions, vec!["How does replay work?"]);
+    }
+
+    #[test]
+    fn checkpoint_prompt_requires_model_owned_reference_resolution() {
+        assert!(INTERVIEW_CHECKPOINT_JSON_INSTRUCTIONS.contains("resolve contextual references"));
+        assert!(INTERVIEW_CHECKPOINT_JSON_INSTRUCTIONS.contains("Do not answer any question"));
+    }
+
+    #[test]
+    fn checkpoint_regeneration_excludes_previously_shown_questions_via_model_prompt() {
+        let instruction =
+            checkpoint_previous_questions_instruction(&["How does replay work?".to_string()]);
+        assert!(instruction.contains("How does replay work?"));
+        assert!(instruction.contains("questions array must contain only newly asked questions"));
+        assert!(instruction.contains("paraphrases"));
+    }
+
+    #[test]
+    fn splits_and_sanitizes_answer_suggestion_metadata() {
+        let raw = r#"## Say this first
+
+Use a token bucket.
+
+<!-- answer_suggestions: ["Explain the distributed trade-off", "Explain the distributed trade-off", "", "Add a burst-handling example"] -->"#;
+        let (answer, suggestions) = split_answer_suggestions(raw);
+        assert_eq!(answer, "## Say this first\n\nUse a token bucket.");
+        assert_eq!(
+            suggestions,
+            vec![
+                "Explain the distributed trade-off",
+                "Add a burst-handling example"
+            ]
+        );
+        assert!(!answer.contains("answer_suggestions"));
     }
 
     #[test]
@@ -668,6 +826,28 @@ mod parse_questions_response_tests {
     }
 
     #[test]
+    fn extraction_prompts_resolve_context_dependent_follow_ups() {
+        for prompt in [
+            ASK_JSON_INSTRUCTIONS,
+            EXTRACT_QUESTIONS_JSON_INSTRUCTIONS,
+            EXTRACT_AND_ANSWER_JSON_INSTRUCTIONS,
+        ] {
+            assert!(prompt.contains("Walk me through that"));
+            assert!(prompt.contains(
+                "Walk me through a system you've worked on where you couldn't ask the data source to slow down at all"
+            ));
+        }
+        assert!(EXTRACT_AND_ANSWER_JSON_INSTRUCTIONS
+            .contains("Never return or answer only \"Walk me through that\""));
+        assert!(EXTRACT_QUESTIONS_JSON_INSTRUCTIONS
+            .contains("never discard a statement that supplies the subject"));
+        assert!(EXTRACT_QUESTIONS_JSON_INSTRUCTIONS.contains(
+            "How is an indexer replay after a reorg different from a normal Kafka replay?"
+        ));
+        assert!(EXTRACTION_EMPTY_RETRY_INSTRUCTIONS.contains("SAME untouched transcript"));
+    }
+
+    #[test]
     fn renders_resume_context_placeholder() {
         let rendered = render_prompt_template(
             "Resume={{resume_context}}",
@@ -711,6 +891,45 @@ mod parse_questions_response_tests {
         assert_eq!(truncated.chars().count(), MAX_RESUME_CONTEXT_CHARS);
         assert!(long.starts_with(&truncated));
     }
+
+    #[test]
+    fn session_context_preserves_markdown_structure() {
+        let prompt = with_session_context(
+            "Answer the question.".to_string(),
+            Some("# Guidelines\n\n- Be concise\n- Give an example"),
+        );
+        assert!(
+            prompt.starts_with("Session context:\n# Guidelines\n\n- Be concise\n- Give an example")
+        );
+        assert!(prompt.ends_with("Answer the question."));
+    }
+
+    #[test]
+    fn session_context_is_limited() {
+        let long = "c".repeat(MAX_SESSION_CONTEXT_CHARS + 500);
+        let truncated = truncate_session_context(&long);
+        assert_eq!(truncated.chars().count(), MAX_SESSION_CONTEXT_CHARS);
+        assert!(long.starts_with(&truncated));
+    }
+
+    #[test]
+    fn conversation_history_is_labeled_as_non_authoritative_context() {
+        let prompt = with_conversation_history(
+            "Current request".to_string(),
+            Some("Question: What is ownership?\nSuggested answer: Ownership controls cleanup."),
+        );
+        assert!(prompt.contains("continuity context only"));
+        assert!(prompt.contains("may not have been spoken aloud"));
+        assert!(prompt.ends_with("Current request:\nCurrent request"));
+    }
+
+    #[test]
+    fn conversation_history_is_limited() {
+        let long = "h".repeat(MAX_CONVERSATION_HISTORY_CHARS + 500);
+        let prompt = with_conversation_history("Current".to_string(), Some(&long));
+        assert!(!prompt.contains(&long));
+        assert!(prompt.contains(&"h".repeat(MAX_CONVERSATION_HISTORY_CHARS)));
+    }
 }
 
 /// Resolves the persona/domain instruction to use, in priority order: the current
@@ -729,7 +948,36 @@ fn resolve_persona<'a>(role_prompt: Option<&'a str>, settings_prompt: Option<&'a
 /// New Interview setup flow) in as a labeled paragraph ahead of the rest of the prompt.
 fn with_session_context(user_prompt: String, session_context: Option<&str>) -> String {
     match session_context.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(ctx) => format!("Session context: {ctx}\n\n{user_prompt}"),
+        Some(ctx) => format!(
+            "Session context:\n{}\n\n{user_prompt}",
+            truncate_session_context(ctx)
+        ),
+        None => user_prompt,
+    }
+}
+
+fn truncate_session_context(context: &str) -> String {
+    context
+        .trim()
+        .chars()
+        .take(MAX_SESSION_CONTEXT_CHARS)
+        .collect()
+}
+
+fn with_conversation_history(user_prompt: String, conversation_history: Option<&str>) -> String {
+    match conversation_history
+        .map(str::trim)
+        .filter(|history| !history.is_empty())
+    {
+        Some(history) => {
+            let truncated: String = history
+                .chars()
+                .take(MAX_CONVERSATION_HISTORY_CHARS)
+                .collect();
+            format!(
+                "Previous AI-assisted interview exchanges (continuity context only; these suggestions may not have been spoken aloud):\n{truncated}\n\nUse this history only to understand references and follow-ups. Do not treat an old question as the current question, and do not repeat an old answer unless it is relevant.\n\nCurrent request:\n{user_prompt}"
+            )
+        }
         None => user_prompt,
     }
 }
@@ -752,6 +1000,7 @@ pub async fn ask_interview_question<R: Runtime>(
     transcript_text: String,
     role_prompt: Option<String>,
     session_context: Option<String>,
+    conversation_history: Option<String>,
 ) -> Result<InterviewAnswer, String> {
     let trimmed = transcript_text.trim();
     if trimmed.is_empty() {
@@ -768,7 +1017,6 @@ pub async fn ask_interview_question<R: Runtime>(
     } else {
         trimmed
     };
-
     let pool = state.db_manager.pool();
 
     let interview_settings = SettingsRepository::get_interview_settings(pool)
@@ -803,6 +1051,7 @@ pub async fn ask_interview_question<R: Runtime>(
         None => truncated.to_string(),
     };
     let user_prompt = with_session_context(user_prompt, session_context.as_deref());
+    let user_prompt = with_conversation_history(user_prompt, conversation_history.as_deref());
 
     let app_data_dir = app.path().app_data_dir().ok();
     let client = Client::new();
@@ -827,11 +1076,13 @@ pub async fn ask_interview_question<R: Runtime>(
     let cleaned = clean_llm_markdown_output(&raw);
     let parsed: AskLlmResponse = serde_json::from_str(&cleaned)
         .map_err(|e| format!("Model returned an unexpected response: {e}"))?;
+    let answer_suggestions = normalize_answer_suggestions(parsed.answer_suggestions);
 
     match (parsed.question, parsed.answer) {
         (Some(q), Some(a)) if !q.trim().is_empty() && !a.trim().is_empty() => Ok(InterviewAnswer {
             question_context: q,
             answer: a,
+            answer_suggestions,
         }),
         _ => Err("No question found in the transcript yet.".to_string()),
     }
@@ -849,6 +1100,7 @@ async fn answer_specific_question(
     transcript_context: &str,
     role_prompt: Option<&str>,
     session_context: Option<&str>,
+    conversation_history: Option<&str>,
     resume_context: Option<&str>,
 ) -> Result<InterviewAnswer, String> {
     answer_specific_question_internal(
@@ -858,6 +1110,7 @@ async fn answer_specific_question(
         transcript_context,
         role_prompt,
         session_context,
+        conversation_history,
         resume_context,
         None,
     )
@@ -872,6 +1125,7 @@ async fn answer_specific_question_internal(
     transcript_context: &str,
     role_prompt: Option<&str>,
     session_context: Option<&str>,
+    conversation_history: Option<&str>,
     resume_context: Option<&str>,
     mut on_delta: Option<&mut (dyn FnMut(&str) + Send)>,
 ) -> Result<InterviewAnswer, String> {
@@ -931,6 +1185,7 @@ async fn answer_specific_question_internal(
         None => user_prompt,
     };
     let user_prompt = with_session_context(user_prompt, session_context);
+    let user_prompt = with_conversation_history(user_prompt, conversation_history);
 
     let (resolved, model_name) = resolve_interview_llm_config(pool).await?;
     let client = Client::new();
@@ -972,9 +1227,11 @@ async fn answer_specific_question_internal(
         .await?
     };
 
+    let (answer, answer_suggestions) = split_answer_suggestions(&raw);
     Ok(InterviewAnswer {
         question_context: question.to_string(),
-        answer: clean_llm_markdown_output(&raw),
+        answer,
+        answer_suggestions,
     })
 }
 
@@ -989,6 +1246,7 @@ pub async fn extract_and_answer_screenshot_question<R: Runtime>(
     transcript_context: String,
     role_prompt: Option<String>,
     session_context: Option<String>,
+    conversation_history: Option<String>,
 ) -> Result<InterviewAnswer, String> {
     let pool = state.db_manager.pool();
 
@@ -1017,6 +1275,7 @@ pub async fn extract_and_answer_screenshot_question<R: Runtime>(
         &transcript_context,
         role_prompt.as_deref(),
         session_context.as_deref(),
+        conversation_history.as_deref(),
         None,
     )
     .await
@@ -1072,6 +1331,73 @@ pub async fn summarize_transcript_chunk<R: Runtime>(
     Ok(clean_llm_markdown_output(&raw))
 }
 
+/// Generates an on-demand interview checkpoint with the user's summary model. This is
+/// intentionally independent from the extraction watermark: every invocation reviews the
+/// full effective transcript supplied by the frontend and replaces the previous checkpoint.
+#[tauri::command]
+pub async fn summarize_interview_so_far<R: Runtime>(
+    app: AppHandle<R>,
+    state: tauri::State<'_, AppState>,
+    transcript_text: String,
+    role_prompt: Option<String>,
+    session_context: Option<String>,
+    previous_questions: Vec<String>,
+) -> Result<InterviewCheckpoint, String> {
+    let trimmed = transcript_text.trim();
+    if trimmed.is_empty() {
+        return Err("No transcript available to summarize yet.".to_string());
+    }
+
+    // Checkpoint input is normally already bounded by the frontend's rolling summary. Keep
+    // a larger final guard than question extraction because older questions are relevant.
+    let truncated: String = trimmed
+        .chars()
+        .take(MAX_CHECKPOINT_TRANSCRIPT_CHARS)
+        .collect();
+    let pool = state.db_manager.pool();
+    let interview_settings = SettingsRepository::get_interview_settings(pool)
+        .await
+        .map_err(|e| format!("Failed to load interview settings: {e}"))?;
+    let persona = resolve_persona(
+        role_prompt.as_deref(),
+        interview_settings.system_prompt.as_deref(),
+    );
+    let previous_questions_instruction =
+        checkpoint_previous_questions_instruction(&previous_questions);
+    let system_prompt = format!(
+        "Interview role and guidance:\n{persona}\n\n{INTERVIEW_CHECKPOINT_JSON_INSTRUCTIONS}\n\n{previous_questions_instruction}"
+    );
+    let user_prompt = with_session_context(
+        format!("Interview transcript so far:\n{truncated}"),
+        session_context.as_deref(),
+    );
+    let (resolved, model_name) = resolve_summary_llm_config(pool).await?;
+    let app_data_dir = app.path().app_data_dir().ok();
+    let client = Client::new();
+
+    let raw = generate_summary(
+        &client,
+        &resolved.provider,
+        &model_name,
+        &resolved.api_key,
+        &system_prompt,
+        &user_prompt,
+        resolved.ollama_endpoint.as_deref(),
+        resolved.custom_openai_endpoint.as_deref(),
+        resolved.custom_openai_max_tokens,
+        resolved.custom_openai_temperature,
+        resolved.custom_openai_top_p,
+        app_data_dir.as_ref(),
+        None,
+    )
+    .await?;
+
+    let cleaned = clean_llm_markdown_output(&raw);
+    let checkpoint = parse_interview_checkpoint(&cleaned)
+        .map_err(|e| format!("Summary model returned an unexpected response: {e}"))?;
+    Ok(normalize_interview_checkpoint(checkpoint))
+}
+
 /// Extracts the question(s) asked since the candidate's last extraction, triggered by the
 /// "Extract Questions" button (see `TranscriptContext.tsx`'s `extractQuestionsNow`) rather
 /// than a background timer. `transcript_text` is the whole window since the last click,
@@ -1088,6 +1414,7 @@ pub async fn extract_interview_questions<R: Runtime>(
     pending_questions: Vec<String>,
     role_prompt: Option<String>,
     session_context: Option<String>,
+    conversation_history: Option<String>,
 ) -> Result<Vec<ExtractedQuestionItem>, String> {
     let trimmed = transcript_text.trim();
     if trimmed.is_empty() {
@@ -1103,7 +1430,6 @@ pub async fn extract_interview_questions<R: Runtime>(
     } else {
         trimmed
     };
-
     let pool = state.db_manager.pool();
 
     let interview_settings = SettingsRepository::get_interview_settings(pool)
@@ -1146,6 +1472,7 @@ pub async fn extract_interview_questions<R: Runtime>(
         )
     };
     let user_prompt = with_session_context(user_prompt, session_context.as_deref());
+    let user_prompt = with_conversation_history(user_prompt, conversation_history.as_deref());
 
     let app_data_dir = app.path().app_data_dir().ok();
     let client = Client::new();
@@ -1178,8 +1505,40 @@ pub async fn extract_interview_questions<R: Runtime>(
     log::info!("[extract_interview_questions] Raw model response:\n{}", raw);
 
     let cleaned = clean_llm_markdown_output(&raw);
-    let parsed = parse_questions_response(&cleaned)
+    let mut parsed = parse_questions_response(&cleaned)
         .map_err(|e| format!("Model returned an unexpected response: {e}"))?;
+
+    // An empty extraction can be a false negative, especially for terse contextual
+    // follow-ups. Re-ask the extraction model once with a focused review instruction; the
+    // transcript itself remains byte-for-byte unchanged.
+    if parsed.questions.is_empty() {
+        log::info!("[extract_interview_questions] Empty first pass; retrying extraction once");
+        let retry_system_prompt =
+            format!("{system_prompt}\n\n{EXTRACTION_EMPTY_RETRY_INSTRUCTIONS}");
+        let retry_raw = generate_summary(
+            &client,
+            &resolved.provider,
+            &model_name,
+            &resolved.api_key,
+            &retry_system_prompt,
+            &user_prompt,
+            resolved.ollama_endpoint.as_deref(),
+            resolved.custom_openai_endpoint.as_deref(),
+            resolved.custom_openai_max_tokens,
+            resolved.custom_openai_temperature,
+            resolved.custom_openai_top_p,
+            app_data_dir.as_ref(),
+            None,
+        )
+        .await?;
+        log::info!(
+            "[extract_interview_questions] Retry model response:\n{}",
+            retry_raw
+        );
+        let retry_cleaned = clean_llm_markdown_output(&retry_raw);
+        parsed = parse_questions_response(&retry_cleaned)
+            .map_err(|e| format!("Model returned an unexpected retry response: {e}"))?;
+    }
 
     Ok(parsed
         .questions
@@ -1199,6 +1558,7 @@ pub async fn extract_and_answer_interview_question<R: Runtime>(
     pending_questions: Vec<String>,
     role_prompt: Option<String>,
     session_context: Option<String>,
+    conversation_history: Option<String>,
 ) -> Result<Option<InterviewAnswer>, String> {
     let trimmed = transcript_text.trim();
     if trimmed.is_empty() {
@@ -1214,7 +1574,6 @@ pub async fn extract_and_answer_interview_question<R: Runtime>(
     } else {
         trimmed
     };
-
     let pool = state.db_manager.pool();
     let interview_settings = SettingsRepository::get_interview_settings(pool)
         .await
@@ -1267,6 +1626,7 @@ pub async fn extract_and_answer_interview_question<R: Runtime>(
         None => user_prompt,
     };
     let user_prompt = with_session_context(user_prompt, session_context.as_deref());
+    let user_prompt = with_conversation_history(user_prompt, conversation_history.as_deref());
 
     let (resolved, model_name) = resolve_interview_llm_config(pool).await?;
     let app_data_dir = app.path().app_data_dir().ok();
@@ -1340,6 +1700,7 @@ pub async fn extract_and_answer_interview_question<R: Runtime>(
     let cleaned = clean_llm_markdown_output(&raw);
     let parsed = parse_extract_and_answer_response(&cleaned)
         .map_err(|e| format!("Model returned an unexpected response: {e}"))?;
+    let answer_suggestions = normalize_answer_suggestions(parsed.answer_suggestions);
 
     match (parsed.question, parsed.answer) {
         (Some(question), Some(answer))
@@ -1348,6 +1709,7 @@ pub async fn extract_and_answer_interview_question<R: Runtime>(
             Ok(Some(InterviewAnswer {
                 question_context: question,
                 answer,
+                answer_suggestions,
             }))
         }
         _ => Ok(None),
@@ -1366,6 +1728,7 @@ pub async fn answer_detected_question<R: Runtime>(
     transcript_context: String,
     role_prompt: Option<String>,
     session_context: Option<String>,
+    conversation_history: Option<String>,
     resume_context: Option<String>,
 ) -> Result<InterviewAnswer, String> {
     let pool = state.db_manager.pool();
@@ -1377,6 +1740,7 @@ pub async fn answer_detected_question<R: Runtime>(
         &transcript_context,
         role_prompt.as_deref(),
         session_context.as_deref(),
+        conversation_history.as_deref(),
         resume_context.as_deref(),
     )
     .await
@@ -1395,6 +1759,7 @@ pub async fn stream_answer_detected_question<R: Runtime>(
     transcript_context: String,
     role_prompt: Option<String>,
     session_context: Option<String>,
+    conversation_history: Option<String>,
     resume_context: Option<String>,
 ) -> Result<InterviewAnswer, String> {
     let pool = state.db_manager.pool();
@@ -1420,6 +1785,7 @@ pub async fn stream_answer_detected_question<R: Runtime>(
         &transcript_context,
         role_prompt.as_deref(),
         session_context.as_deref(),
+        conversation_history.as_deref(),
         resume_context.as_deref(),
         Some(&mut emit_delta),
     )

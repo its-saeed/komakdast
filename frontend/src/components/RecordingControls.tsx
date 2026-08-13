@@ -3,7 +3,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { appDataDir } from '@tauri-apps/api/path';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { Play, Pause, Square, Mic, AlertCircle, X, Camera, ChevronDown, ListChecks, Loader2, Sparkles } from 'lucide-react';
+import { Play, Pause, Square, Mic, AlertCircle, X, Camera, ChevronDown, FileText, ListChecks, Loader2, PictureInPicture2, Sparkles } from 'lucide-react';
 import { ProcessRequest, SummaryResponse } from '@/types/summary';
 import { listen } from '@tauri-apps/api/event';
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -14,6 +14,18 @@ import { useTranscripts } from '@/contexts/TranscriptContext';
 import { useInterviewSession } from '@/contexts/InterviewSessionContext';
 import { ScreenshotCaptureDialog } from '@/components/ScreenshotCaptureDialog';
 import { NewInterviewDialog } from '@/components/NewInterviewDialog';
+import { usePlatform } from '@/hooks/usePlatform';
+import {
+  buildAiOverlayTranscriptLines,
+  showAiAnswerOverlay,
+} from '@/lib/ai-overlay';
+import {
+  INTERVIEW_SHORTCUTS_CHANGED_EVENT,
+  formatShortcut,
+  getDefaultInterviewShortcutSettings,
+  loadInterviewShortcutSettings,
+  type InterviewShortcutSettings,
+} from '@/lib/interview-shortcuts';
 
 interface RecordingControlsProps {
   isRecording: boolean;
@@ -48,8 +60,16 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
   // Use global recording state context for pause state (syncs with tray operations)
   const recordingState = useRecordingState();
   const isPaused = recordingState.isPaused;
-  const { extractQuestionsNow, extractAndAnswerNow, isExtracting } = useTranscripts();
+  const {
+    transcripts,
+    extractQuestionsNow,
+    extractAndAnswerNow,
+    isExtracting,
+    generateInterviewCheckpoint,
+    isGeneratingCheckpoint,
+  } = useTranscripts();
   const { defaultCaptureTargetId } = useInterviewSession();
+  const platform = usePlatform();
 
   const [showPlayback, setShowPlayback] = useState(false);
   const [recordingPath, setRecordingPath] = useState<string | null>(null);
@@ -68,6 +88,23 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
   const [isValidatingModel, setIsValidatingModel] = useState(false);
   const [speechDetected, setSpeechDetected] = useState(false);
   const [deviceError, setDeviceError] = useState<{ title: string, message: string } | null>(null);
+  const [interviewShortcuts, setInterviewShortcuts] = useState<InterviewShortcutSettings>(() => (
+    getDefaultInterviewShortcutSettings()
+  ));
+
+  useEffect(() => {
+    setInterviewShortcuts(loadInterviewShortcutSettings());
+
+    const handleShortcutsChanged = (event: Event) => {
+      setInterviewShortcuts((event as CustomEvent<InterviewShortcutSettings>).detail);
+    };
+    window.addEventListener(INTERVIEW_SHORTCUTS_CHANGED_EVENT, handleShortcutsChanged);
+    return () => window.removeEventListener(INTERVIEW_SHORTCUTS_CHANGED_EVENT, handleShortcutsChanged);
+  }, []);
+
+  const extractAndAnswerShortcut = interviewShortcuts.enabled
+    ? formatShortcut(interviewShortcuts.bindings.extractAndAnswer)
+    : null;
 
   const currentTime = 0;
   const duration = 0;
@@ -285,6 +322,12 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
       setIsExtractingAndAnswering(false);
     }
   }, [extractAndAnswerNow, isExtracting, isExtractingAndAnswering, isRecording]);
+
+  const handleSummarizeSoFar = useCallback(() => {
+    if (!isRecording || isGeneratingCheckpoint) return;
+    Analytics.trackButtonClick('summarize_interview_so_far', 'recording_controls');
+    void generateInterviewCheckpoint();
+  }, [generateInterviewCheckpoint, isGeneratingCheckpoint, isRecording]);
 
   useEffect(() => {
     if (!isRecording) return;
@@ -530,6 +573,41 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                         </kbd>
                       </button>
 
+                      {platform === 'macos' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const latestAnswer = transcripts
+                              .filter(entry => entry.kind === 'ai_answer')
+                              .at(-1);
+                            void showAiAnswerOverlay({
+                              answer: latestAnswer?.text,
+                              question: latestAnswer?.question_context,
+                              transcript: buildAiOverlayTranscriptLines(transcripts),
+                            });
+                          }}
+                          className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+                          aria-label="Open global interview overlay"
+                        >
+                          <PictureInPicture2 className="h-4 w-4" aria-hidden="true" />
+                          Overlay
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={handleSummarizeSoFar}
+                        disabled={isGeneratingCheckpoint}
+                        className="inline-flex h-11 min-w-40 items-center justify-center gap-2 rounded-lg border border-violet-200 bg-violet-50 px-3 text-sm font-medium text-violet-800 transition-colors hover:bg-violet-100 hover:text-violet-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2 disabled:cursor-wait disabled:text-violet-400"
+                      >
+                        {isGeneratingCheckpoint ? (
+                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <FileText className="h-4 w-4" aria-hidden="true" />
+                        )}
+                        {isGeneratingCheckpoint ? 'Summarizing…' : 'Summarize so far'}
+                      </button>
+
                       <button
                         onClick={() => void handleExtractAndAnswer()}
                         disabled={isExtracting || isExtractingAndAnswering}
@@ -541,6 +619,11 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                           <Sparkles className="h-4 w-4" aria-hidden="true" />
                         )}
                         {isExtractingAndAnswering ? 'Extracting & answering…' : 'Extract & answer'}
+                        {extractAndAnswerShortcut && (
+                          <kbd className="ml-1 rounded border border-blue-300/50 bg-blue-500/40 px-1.5 py-0.5 text-[10px] font-semibold text-blue-50">
+                            {extractAndAnswerShortcut}
+                          </kbd>
+                        )}
                       </button>
 
                       <Tooltip>

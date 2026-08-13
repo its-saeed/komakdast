@@ -13,25 +13,18 @@ import rust from 'highlight.js/lib/languages/rust';
 import sql from 'highlight.js/lib/languages/sql';
 import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
-import { PictureInPicture2 } from 'lucide-react';
-import { toast } from 'sonner';
-import { showAiAnswerOverlay } from '@/lib/ai-overlay';
-import { usePlatform } from '@/hooks/usePlatform';
+import { ArrowRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useAnswerFontSize } from '@/contexts/AnswerFontSizeContext';
 
 interface AiAnswerCardProps {
-  questionContext?: string;
   answer: string;
   embedded?: boolean;
-  showOverlayAction?: boolean;
   appearance?: 'default' | 'overlay';
   isStreaming?: boolean;
-}
-
-interface AiAnswerOverlayButtonProps {
-  answer: string;
-  questionContext?: string;
-  className?: string;
+  answerSuggestions?: string[];
+  onSuggestion?: (instruction: string) => void;
+  suggestionsDisabled?: boolean;
 }
 
 hljs.registerLanguage('bash', bash);
@@ -135,71 +128,89 @@ function MermaidDiagram({ code }: { code: string }) {
 // overrides below) rather than Typography's generic <pre> styling.
 function proseClassName(isOverlay: boolean) {
   return cn(
-    'prose max-w-none prose-base md:prose-lg',
+    'prose prose-lg max-w-none',
     isOverlay ? 'prose-invert' : 'prose-slate',
-    'prose-p:my-2 prose-p:leading-relaxed prose-p:whitespace-pre-wrap first:prose-p:mt-0 last:prose-p:mb-0',
-    'prose-headings:mb-1.5 prose-headings:mt-4 first:prose-headings:mt-0 prose-headings:text-sm prose-headings:font-semibold prose-headings:uppercase prose-headings:tracking-wide',
+    'prose-p:my-2.5 prose-p:whitespace-pre-wrap first:prose-p:mt-0 last:prose-p:mb-0',
+    'prose-headings:mb-2 prose-headings:mt-5 first:prose-headings:mt-0 prose-headings:font-semibold prose-headings:tracking-tight',
+    'prose-headings:text-[length:var(--answer-heading-size)]',
     isOverlay ? 'prose-headings:text-slate-300' : 'prose-headings:text-slate-500',
     'prose-strong:font-semibold',
     isOverlay ? 'prose-strong:text-white' : 'prose-strong:text-slate-950',
-    'prose-ul:my-2 prose-ul:space-y-1 prose-ol:my-2 prose-ol:space-y-1 prose-li:my-0 prose-li:leading-relaxed prose-li:marker:text-blue-500',
+    'prose-ul:my-3 prose-ul:space-y-1.5 prose-ol:my-3 prose-ol:space-y-1.5 prose-li:my-0 prose-li:marker:text-blue-500',
     'prose-a:font-medium prose-a:text-blue-600 prose-a:no-underline hover:prose-a:underline',
     'prose-code:font-normal prose-code:before:content-none prose-code:after:content-none',
     isOverlay ? 'prose-code:bg-white/10 prose-code:text-white' : 'prose-code:bg-slate-100 prose-code:text-slate-800',
-    'prose-table:text-sm'
+    isOverlay ? 'prose-table:text-lg' : 'prose-table:text-sm'
   );
 }
 
-export function AiAnswerOverlayButton({
-  answer,
-  questionContext,
-  className,
-}: AiAnswerOverlayButtonProps) {
-  const platform = usePlatform();
+const ANSWER_SECTION_HEADINGS = new Set([
+  'say this first',
+  'clarifying questions',
+  'why this works',
+  'implementation',
+  'complexity',
+  'edge cases',
+  'likely follow-up',
+  'trade-offs',
+  'key design points',
+  'approach',
+]);
 
-  if (platform !== 'macos') return null;
+function answerSectionHeading(children: React.ReactNode): string | null {
+  const text = React.Children.toArray(children)
+    .filter((child): child is string | number => (
+      typeof child === 'string' || typeof child === 'number'
+    ))
+    .join('')
+    .trim();
+  return ANSWER_SECTION_HEADINGS.has(text.toLowerCase()) ? text : null;
+}
 
-  const openOverlay = async () => {
-    try {
-      await showAiAnswerOverlay({ answer, question: questionContext });
-    } catch (error) {
-      console.error('[AiOverlay] Failed to show answer overlay:', error);
-      toast.error('Could not open the AI answer overlay');
-    }
-  };
-
-  return (
-    <button
-      type="button"
-      onClick={() => void openOverlay()}
-      className={cn(
-        'inline-flex h-9 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2',
-        className
-      )}
-      aria-label="Show this answer in the always-on-top overlay"
-    >
-      <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
-      Overlay
-    </button>
-  );
+function normalizeAnswerMarkdown(answer: string): string {
+  let inCodeFence = false;
+  return answer
+    .split('\n')
+    .flatMap(line => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('```')) inCodeFence = !inCodeFence;
+      if (!inCodeFence && ANSWER_SECTION_HEADINGS.has(trimmed.toLowerCase())) {
+        return ['', `## ${trimmed}`, ''];
+      }
+      return [line];
+    })
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export function AiAnswerCard({
-  questionContext,
   answer,
-  showOverlayAction = true,
+  embedded = false,
   appearance = 'default',
   isStreaming = false,
+  answerSuggestions = [],
+  onSuggestion,
+  suggestionsDisabled = false,
 }: AiAnswerCardProps) {
   const isOverlay = appearance === 'overlay';
+  const { scale } = useAnswerFontSize();
+  const baseBodySize = isOverlay ? 24 : 17;
+  const answerTypography = {
+    '--answer-body-size': `${baseBodySize * scale}px`,
+    '--answer-heading-size': `${(isOverlay ? 24 : 18) * scale}px`,
+    '--answer-line-height': isOverlay ? '1.5' : '1.65',
+  } as React.CSSProperties;
+  const answerBodyStyle = {
+    fontSize: 'var(--answer-body-size)',
+    lineHeight: 'var(--answer-line-height)',
+  } as React.CSSProperties;
 
   return (
-    <div className={appearance === 'overlay' ? 'w-full bg-transparent' : 'w-full bg-white'}>
-      {showOverlayAction && (
-        <div className="mb-1.5 flex justify-end">
-          <AiAnswerOverlayButton answer={answer} questionContext={questionContext} />
-        </div>
-      )}
+    <div
+      className={appearance === 'overlay' || embedded ? 'w-full bg-transparent' : 'w-full bg-white'}
+      style={answerTypography}
+    >
       {/* Capped to a comfortable reading measure (~70 characters) rather than stretching to
           the full panel width - the panel itself can be much wider than that on a large
           monitor, and long lines are what make text slow to skim under time pressure. */}
@@ -207,6 +218,39 @@ export function AiAnswerCard({
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           components={{
+            h2({ children }) {
+              const heading = answerSectionHeading(children);
+              const isOpening = heading?.toLowerCase() === 'say this first';
+              return (
+                <h2 className={cn(
+                  isOpening
+                    ? 'not-prose mb-3 mt-0 inline-flex rounded-md bg-blue-600 px-2.5 py-1 text-sm font-semibold tracking-wide text-white'
+                    : 'border-t pt-4 text-[length:var(--answer-heading-size)] font-semibold tracking-tight',
+                  !isOpening && (isOverlay ? 'border-white/15 text-white' : 'border-slate-200 text-slate-950')
+                )}>
+                  {children}
+                </h2>
+              );
+            },
+            p({ children }) {
+              const heading = answerSectionHeading(children);
+              if (!heading) return <p style={answerBodyStyle}>{children}</p>;
+
+              const isOpening = heading.toLowerCase() === 'say this first';
+              return (
+                <h2 className={cn(
+                  isOpening
+                    ? 'not-prose mb-3 mt-0 inline-flex rounded-md bg-blue-600 px-2.5 py-1 text-sm font-semibold tracking-wide text-white'
+                    : 'not-prose mb-2 mt-5 border-t pt-4 text-[length:var(--answer-heading-size)] font-semibold tracking-tight',
+                  !isOpening && (isOverlay ? 'border-white/15 text-white' : 'border-slate-200 text-slate-950')
+                )}>
+                  {heading}
+                </h2>
+              );
+            },
+            li({ children }) {
+              return <li style={answerBodyStyle}>{children}</li>;
+            },
             pre({ children }) {
               const codeElement = children as React.ReactElement<{ className?: string; children?: React.ReactNode }>;
               const className = codeElement?.props?.className ?? '';
@@ -236,7 +280,7 @@ export function AiAnswerCard({
             },
           }}
         >
-          {answer}
+          {normalizeAnswerMarkdown(answer)}
         </ReactMarkdown>
         {isStreaming && (
           <span
@@ -245,6 +289,30 @@ export function AiAnswerCard({
           />
         )}
       </div>
+      {!isOverlay && onSuggestion && answerSuggestions.length > 0 && (
+        <div className="mt-5 max-w-[70ch] border-t border-slate-200 pt-4">
+          <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">
+            Improve this answer
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {answerSuggestions.map(suggestion => (
+              <button
+                key={suggestion}
+                type="button"
+                onClick={() => onSuggestion(suggestion)}
+                disabled={suggestionsDisabled}
+                className="group inline-flex min-h-9 items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-xs font-medium leading-4 text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <span>{suggestion}</span>
+                <ArrowRight
+                  className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-blue-600"
+                  aria-hidden="true"
+                />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
