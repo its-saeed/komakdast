@@ -55,7 +55,7 @@ Include 2 or 3 short actions the candidate can use to improve this answer while 
 
 /// System prompt for the rolling-summary compression step used on long interviews (see
 /// `summarize_transcript_chunk`). Plain text response, no JSON.
-const ROLLING_SUMMARY_SYSTEM_PROMPT: &str = "You are compressing a running interview transcript into a concise summary for later reference. Preserve every distinct question asked and the key points of each answer given. Be terse - this summary will be combined with more recent raw transcript text, not read on its own. Respond in plain text only: no markdown code fences, no headers, no preamble.";
+const ROLLING_SUMMARY_SYSTEM_PROMPT: &str = "You are compressing a running interview transcript into a concise summary for later reference. Preserve every distinct question asked and the key points of each answer given, along with any role details, responsibilities, or topics raised that could plausibly be referenced again later. Discard true filler that carries no future value - greetings, small talk, logistics, and acknowledgements such as \"can you hear me\" or \"let's get started\" - but if you're unsure whether something might matter later, keep it rather than drop it. Be terse - this summary will be combined with more recent raw transcript text, not read on its own. Respond in plain text only: no markdown code fences, no headers, no preamble.";
 
 /// Structured checkpoint contract for the explicit "Summarize so far" action. Unlike the
 /// incremental extraction flow, this always reviews the entire supplied interview context
