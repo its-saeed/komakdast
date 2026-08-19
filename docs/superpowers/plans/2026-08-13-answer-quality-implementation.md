@@ -79,7 +79,7 @@ The new test builds a string whose first 500 chars are the "old" part (`'b'`) an
 
 - [ ] **Step 2: Run the test to verify it fails**
 
-Run: `cd frontend/src-tauri && cargo test -p meetily truncate_checkpoint_transcript`
+Run: `cd frontend/src-tauri && cargo test -p komakdast truncate_checkpoint_transcript`
 Expected: FAIL to compile — `truncate_checkpoint_transcript` doesn't exist yet.
 
 - [ ] **Step 3: Add the helper function**
@@ -150,7 +150,7 @@ Replace with:
 
 - [ ] **Step 5: Run the test to verify it passes**
 
-Run: `cd frontend/src-tauri && cargo test -p meetily truncate_checkpoint_transcript`
+Run: `cd frontend/src-tauri && cargo test -p komakdast truncate_checkpoint_transcript`
 Expected: PASS.
 
 - [ ] **Step 6: Fix the frontend question-history cap**
@@ -185,7 +185,7 @@ Replace with:
 
 - [ ] **Step 7: Verify the whole crate compiles and the full test suite passes**
 
-Run: `cd frontend/src-tauri && cargo test -p meetily interview_commands`
+Run: `cd frontend/src-tauri && cargo test -p komakdast interview_commands`
 Expected: all tests pass, including the new one, output pristine (no warnings).
 
 Run: `cd frontend && npx tsc --noEmit` (this repo's `pnpm run lint` is not configured — `tsc` is the established substitute, confirmed in a prior task this session)
@@ -241,10 +241,10 @@ but never discard a statement that supplies the subject of a following request. 
 
 - [ ] **Step 3: Verify it compiles and existing tests still pass**
 
-Run: `cd frontend/src-tauri && cargo check -p meetily`
+Run: `cd frontend/src-tauri && cargo check -p komakdast`
 Expected: no errors.
 
-Run: `cd frontend/src-tauri && cargo test -p meetily interview_commands`
+Run: `cd frontend/src-tauri && cargo test -p komakdast interview_commands`
 Expected: all existing tests still pass (these are string literals — no test asserts their exact content, but confirm nothing else broke).
 
 - [ ] **Step 4: Commit**
@@ -354,10 +354,10 @@ Note: this bullet applies to the non-coding branch only. Behavioral and open-end
 
 The existing test `default_answer_prompt_is_structured_for_live_interview_use` asserts `DEFAULT_ANSWER_PROMPT_TEMPLATE` contains specific headings (`## Say this first`, `## Why this works`, `## Implementation`, `## Complexity`, `## Likely follow-up`, `` Mermaid `flowchart TD` ``) and passes `validate_prompt_template`. None of Steps 1-4 remove any of those headings — confirm this test still passes:
 
-Run: `cd frontend/src-tauri && cargo test -p meetily interview_commands`
+Run: `cd frontend/src-tauri && cargo test -p komakdast interview_commands`
 Expected: all tests pass, including `default_answer_prompt_is_structured_for_live_interview_use`, output pristine.
 
-Run: `cd frontend/src-tauri && cargo check -p meetily`
+Run: `cd frontend/src-tauri && cargo check -p komakdast`
 Expected: no errors.
 
 - [ ] **Step 6: Commit**

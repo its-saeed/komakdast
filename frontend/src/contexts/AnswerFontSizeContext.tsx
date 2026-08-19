@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 
-const STORAGE_KEY = 'meetily-interview-answer-font-scale';
+const STORAGE_KEY = 'komakdast-interview-answer-font-scale';
 const MIN_SCALE = 0.9;
 const MAX_SCALE = 1.5;
 const SCALE_STEP = 0.1;

@@ -1,5 +1,6 @@
 MIT License
 
+Copyright (c) 2026 Saeed Dadkhah
 Copyright (c) 2024 Zackriya Solutions
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

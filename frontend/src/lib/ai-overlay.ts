@@ -8,8 +8,8 @@ export const AI_OVERLAY_EVENT = 'ai-overlay:update';
 export const AI_OVERLAY_CONTROL_EVENT = 'ai-overlay:control';
 export const AI_OVERLAY_ACTION_EVENT = 'ai-overlay:action';
 export const AI_OVERLAY_STATUS_EVENT = 'ai-overlay:status';
-export const AI_OVERLAY_STORAGE_KEY = 'meetily:ai-overlay-answer';
-const AI_OVERLAY_RESTORE_MAIN_KEY = 'meetily:ai-overlay-restore-main';
+export const AI_OVERLAY_STORAGE_KEY = 'komakdast:ai-overlay-answer';
+const AI_OVERLAY_RESTORE_MAIN_KEY = 'komakdast:ai-overlay-restore-main';
 
 export type AiOverlayControl = 'scroll-up' | 'scroll-down';
 export type AiOverlayAction =
@@ -120,7 +120,7 @@ export async function showAiAnswerOverlay(payload: AiOverlayPayload = {}): Promi
 
     const overlay = new WebviewWindow(AI_OVERLAY_LABEL, {
       url: '/overlay',
-      title: 'Meetily Interview Copilot',
+      title: 'Komakdast Interview Copilot',
       width: 920,
       height: 660,
       minWidth: 560,

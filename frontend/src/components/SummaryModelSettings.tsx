@@ -132,7 +132,7 @@ export function SummaryModelSettings({
       <div>
         <h2 className="text-xl font-semibold text-slate-950">After Interview</h2>
         <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
-          Configure the recap Meetily prepares after a live interview ends.
+          Configure the recap Komakdast prepares after a live interview ends.
         </p>
       </div>
       <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm">

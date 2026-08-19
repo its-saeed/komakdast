@@ -132,7 +132,7 @@ export function ScreenshotCaptureDialog({ open, onOpenChange, defaultTargetId }:
             <div className="flex-1">
               <p>
                 Screen Recording permission isn't granted, so this list may be missing windows.
-                Grant access, then restart Meetily for the full list to appear.
+                Grant access, then restart Komakdast for the full list to appear.
               </p>
               <Button
                 size="sm"

@@ -307,7 +307,7 @@ Replace with:
 This step only compiles the repository in isolation — `api.rs` still calls the old 14-arg signature until Task 2, so a whole-workspace `cargo check` will fail until Task 2 is done too. Run a syntax-only check instead:
 
 ```bash
-cd frontend/src-tauri && cargo check -p meetily --message-format=short 2>&1 | grep -A3 "setting.rs"
+cd frontend/src-tauri && cargo check -p komakdast --message-format=short 2>&1 | grep -A3 "setting.rs"
 ```
 
 Expected: errors only about `save_interview_settings` call-site argument count in `api.rs` (expected — fixed in Task 2), no errors inside `setting.rs` itself (no syntax/type errors in the struct, `Default` impl, or `get_interview_settings`).
@@ -518,7 +518,7 @@ Replace with:
 - [ ] **Step 4: Verify it compiles**
 
 ```bash
-cd frontend/src-tauri && cargo check -p meetily
+cd frontend/src-tauri && cargo check -p komakdast
 ```
 
 Expected: no errors (Task 1's `setting.rs` call-site mismatch is now resolved).
@@ -660,7 +660,7 @@ Replace with:
 - [ ] **Step 2: Run tests to verify they fail**
 
 ```bash
-cd frontend/src-tauri && cargo test -p meetily resume_context 2>&1 | tail -30
+cd frontend/src-tauri && cargo test -p komakdast resume_context 2>&1 | tail -30
 ```
 
 Expected: FAIL to compile — `PromptTemplateValues` has no field `resume_context` yet, and `truncate_resume_context`/`MAX_RESUME_CONTEXT_CHARS` don't exist yet.
@@ -827,7 +827,7 @@ fn render_prompt_template(template: &str, values: &PromptTemplateValues<'_>) -> 
 - [ ] **Step 5: Run tests to verify the new ones pass**
 
 ```bash
-cd frontend/src-tauri && cargo test -p meetily resume_context 2>&1 | tail -30
+cd frontend/src-tauri && cargo test -p komakdast resume_context 2>&1 | tail -30
 ```
 
 Expected: still FAIL to compile — the four other `PromptTemplateValues` struct literals in this file (in `ask_interview_question`, `answer_specific_question_internal`, `extract_interview_questions`, `extract_and_answer_interview_question`) are now missing the mandatory `resume_context` field. This is expected; fixed in the next step.
@@ -1257,7 +1257,7 @@ You are a live interview copilot sitting beside a candidate during a technical i
 - [ ] **Step 11: Run the full test suite for this file**
 
 ```bash
-cd frontend/src-tauri && cargo test -p meetily interview_commands
+cd frontend/src-tauri && cargo test -p komakdast interview_commands
 ```
 
 Expected: PASS, including the three new tests from Step 1.
@@ -1265,7 +1265,7 @@ Expected: PASS, including the three new tests from Step 1.
 - [ ] **Step 12: Verify the whole crate compiles**
 
 ```bash
-cd frontend/src-tauri && cargo check -p meetily
+cd frontend/src-tauri && cargo check -p komakdast
 ```
 
 Expected: no errors.

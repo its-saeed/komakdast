@@ -140,7 +140,7 @@ export function NewInterviewDialog({ open, onOpenChange, onStart }: NewInterview
       setSessionContext(content);
       setContextFileName(file.name);
     } catch {
-      setContextFileError('Meetily could not read this Markdown file.');
+      setContextFileError('Komakdast could not read this Markdown file.');
     }
   };
 
@@ -358,7 +358,7 @@ export function NewInterviewDialog({ open, onOpenChange, onStart }: NewInterview
               {!hasScreenRecordingPermission && (
                 <p className="text-xs text-amber-700 mt-1">
                   Screen Recording permission isn't granted, so this list may be missing windows.
-                  Grant it in System Settings, then restart Meetily.
+                  Grant it in System Settings, then restart Komakdast.
                 </p>
               )}
             </div>

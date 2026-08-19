@@ -25,8 +25,8 @@ export interface InterviewShortcutSettings {
   bindings: Record<InterviewShortcutAction, string>;
 }
 
-export const INTERVIEW_SHORTCUTS_STORAGE_KEY = 'meetily:interview-shortcuts';
-export const INTERVIEW_SHORTCUTS_CHANGED_EVENT = 'meetily:interview-shortcuts-changed';
+export const INTERVIEW_SHORTCUTS_STORAGE_KEY = 'komakdast:interview-shortcuts';
+export const INTERVIEW_SHORTCUTS_CHANGED_EVENT = 'komakdast:interview-shortcuts-changed';
 
 export const INTERVIEW_SHORTCUT_DEFINITIONS: InterviewShortcutDefinition[] = [
   {
@@ -53,7 +53,7 @@ export const INTERVIEW_SHORTCUT_DEFINITIONS: InterviewShortcutDefinition[] = [
   {
     action: 'showLatestOverlay',
     label: 'Show interview overlay',
-    description: 'Open the persistent interview copilot without bringing Meetily forward.',
+    description: 'Open the persistent interview copilot without bringing Komakdast forward.',
     category: 'Answer overlay',
     defaultShortcut: 'Control+Shift+O',
   },

@@ -115,7 +115,7 @@ export default function SettingsPage() {
             <div>
               <h2 className="text-xl font-semibold text-slate-950">Audio & Transcript</h2>
               <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
-                Configure what Meetily listens to, how audio is captured, and how speech becomes text.
+                Configure what Komakdast listens to, how audio is captured, and how speech becomes text.
               </p>
             </div>
             <RecordingSettings />

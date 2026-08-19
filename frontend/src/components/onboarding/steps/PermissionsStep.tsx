@@ -114,7 +114,7 @@ export function PermissionsStep() {
   return (
     <OnboardingContainer
       title="Grant Permissions"
-      description="Meetily needs access to your microphone and system audio to record interviews"
+      description="Komakdast needs access to your microphone and system audio to record interviews"
       step={4}
       hideProgress={true}
       showNavigation={allPermissionsGranted}

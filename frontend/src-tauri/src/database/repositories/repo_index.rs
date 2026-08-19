@@ -3,7 +3,7 @@ use serde::Serialize;
 use sqlx::{Error as SqlxError, FromRow, SqlitePool};
 
 /// Metadata for whichever repo is currently cloned/indexed via `codebase-memory-mcp`.
-/// Meetily stores no code or index data itself - only enough to show status in Settings
+/// Komakdast stores no code or index data itself - only enough to show status in Settings
 /// and to gate whether the Ask flow should bother querying the external tool.
 #[derive(Debug, Clone, FromRow, Serialize)]
 pub struct ActiveRepoIndex {

@@ -388,8 +388,8 @@ function PromptEditorCard({ kind, defaults, override, onChange, disabled }: Prom
             </h3>
             <p className="mt-1 text-sm leading-5 text-slate-500">
               {isExtraction
-                ? 'Tell Meetily how to identify complete questions without losing surrounding context.'
-                : 'Tell Meetily how to reason, structure responses, explain algorithms, and write code on your behalf.'}
+                ? 'Tell Komakdast how to identify complete questions without losing surrounding context.'
+                : 'Tell Komakdast how to reason, structure responses, explain algorithms, and write code on your behalf.'}
             </p>
           </div>
         </div>
@@ -444,7 +444,7 @@ function PromptEditorCard({ kind, defaults, override, onChange, disabled }: Prom
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
           <p className="text-xs text-slate-500">
-            {override === null ? 'Using Meetily default' : 'Custom instructions'}
+            {override === null ? 'Using Komakdast default' : 'Custom instructions'}
           </p>
           <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setShowPreview(current => !current)}>
             {showPreview ? 'Hide preview' : 'Preview with sample data'}
@@ -742,7 +742,7 @@ export function InterviewSettings({
           {section === 'copilot'
             ? 'Configure the roles and context sources available during a live interview.'
             : section === 'ai'
-              ? 'Choose the models and instructions Meetily uses to detect questions and prepare answers.'
+              ? 'Choose the models and instructions Komakdast uses to detect questions and prepare answers.'
               : 'Configure how the Ask feature answers questions found in your transcript.'}
         </p>
       </div>

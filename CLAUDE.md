@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**Meetily** is a privacy-first, local-first AI interview copilot. It's a Tauri desktop app that listens to a live interview (candidate side, via microphone + system audio), transcribes it in real time entirely on-device, and helps the interviewee respond: on-demand answers to the interviewer's last question, live detection of distinct questions as they're asked with click-to-answer, and screenshot-based Q&A for questions shown on screen (e.g. in a shared coding editor or slide). All transcription and orchestration happens through a Rust/Tauri core; only the summary/answer-generation LLM calls leave the device, and only to whichever provider the user configures.
+**Komakdast** is a privacy-first, local-first AI interview copilot. It's a Tauri desktop app that listens to a live interview (candidate side, via microphone + system audio), transcribes it in real time entirely on-device, and helps the interviewee respond: on-demand answers to the interviewer's last question, live detection of distinct questions as they're asked with click-to-answer, and screenshot-based Q&A for questions shown on screen (e.g. in a shared coding editor or slide). All transcription and orchestration happens through a Rust/Tauri core; only the summary/answer-generation LLM calls leave the device, and only to whichever provider the user configures.
 
 1. **Frontend**: Tauri-based desktop application (Rust + Next.js + TypeScript)
 2. **Rust Backend**: Tauri commands, audio capture, transcription, storage, and LLM-answer orchestration
@@ -51,12 +51,12 @@ pnpm run lint               # next lint (no automated frontend test suite exists
 
 ### Rust Workspace (Cargo)
 
-The repo root `Cargo.toml` is a workspace with two members: `frontend/src-tauri` (the Tauri app, crate name `meetily`, lib target `app_lib`) and `llama-helper` (a standalone llama.cpp-based sidecar binary used for local LLM inference). Run these from the repo root:
+The repo root `Cargo.toml` is a workspace with two members: `frontend/src-tauri` (the Tauri app, crate name `komakdast`, lib target `app_lib`) and `llama-helper` (a standalone llama.cpp-based sidecar binary used for local LLM inference). Run these from the repo root:
 
 ```bash
-cargo check -p meetily                       # Fast type-check of the Tauri backend
-cargo test -p meetily                        # Run Rust unit tests (#[cfg(test)] modules scattered across audio/, whisper_engine/, etc.)
-cargo test -p meetily <module>::<test_name>  # Run a single test
+cargo check -p komakdast                       # Fast type-check of the Tauri backend
+cargo test -p komakdast                        # Run Rust unit tests (#[cfg(test)] modules scattered across audio/, whisper_engine/, etc.)
+cargo test -p komakdast <module>::<test_name>  # Run a single test
 cargo build --release --features metal       # e.g. build with a specific GPU backend, from frontend/src-tauri
 ```
 
@@ -138,12 +138,12 @@ audio/
 │   ├── configuration.rs       # AudioDevice types, parsing
 │   └── platform/              # Platform-specific implementations
 │       ├── windows.rs         # WASAPI logic (~200 lines)
-│       ├── macos.rs           # ScreenCaptureKit logic
+│       ├── macos.rs           # Core Audio device enumeration
 │       └── linux.rs           # ALSA/PulseAudio logic
 ├── capture/                   # Audio stream capture
 │   ├── microphone.rs          # Microphone capture stream
 │   ├── system.rs              # System audio capture stream
-│   └── core_audio.rs          # macOS ScreenCaptureKit integration
+│   └── core_audio.rs          # macOS Core Audio process tap (system audio)
 ├── pipeline.rs                # Audio mixing and VAD processing
 ├── recording_manager.rs       # High-level recording coordination
 ├── recording_commands.rs      # Tauri command interface
@@ -183,7 +183,7 @@ Other top-level `src-tauri/src` modules worth knowing about: `api/` (misc Tauri 
 // Frontend: src/app/page.tsx
 await invoke('start_recording', {
   mic_device_name: "Built-in Microphone",
-  system_device_name: "BlackHole 2ch",
+  system_device_name: "MacBook Pro Speakers",
   meeting_name: "Team Standup"
 });
 ```
@@ -221,9 +221,13 @@ await listen<TranscriptUpdate>('transcript-update', (event) => {
 ### Whisper Model Management
 
 **Model Storage Locations**:
+Whisper/Parakeet models resolve via Tauri's `app_data_dir()`, which is keyed on the **bundle identifier** (`com.komakdast.ai`) — not the product name:
+
 - **Development**: `frontend/models/`
-- **Production (macOS)**: `~/Library/Application Support/Meetily/models/`
-- **Production (Windows)**: `%APPDATA%\Meetily\models\`
+- **Production (macOS)**: `~/Library/Application Support/com.komakdast.ai/models/`
+- **Production (Windows)**: `%APPDATA%\com.komakdast.ai\models\`
+
+Note the contrast with **summary templates**, which use `dirs::data_dir()` + the product name instead (`~/Library/Application Support/Komakdast/templates/`, see `summary/templates/loader.rs`). These are two different roots; don't assume one from the other.
 
 **Model Loading** (frontend/src-tauri/src/whisper_engine/whisper_engine.rs):
 ```rust
@@ -375,10 +379,10 @@ $env:RUST_LOG="debug"; ./clean_run_windows.bat
 ## Platform-Specific Notes
 
 ### macOS
-- **Audio Capture**: Uses ScreenCaptureKit for system audio (macOS 13+)
+- **Audio Capture**: System audio uses **Core Audio process taps** via the `cidre` crate — `TapDesc::with_mono_global_tap_excluding_processes()` + `create_process_tap()`, wrapped in a private aggregate device (`audio/capture/core_audio.rs`). Requires macOS 14.4+.
 - **GPU**: Metal + CoreML automatically enabled
 - **Permissions**: Requires microphone + screen recording + audio-capture ("Audio Recording" in System Settings) permissions — these are separate TCC categories; granting one does not grant the others
-- **System Audio**: Requires virtual audio device (BlackHole) for system capture
+- **System Audio**: **No virtual audio device is required or wanted.** The tap reads the real output device directly, and `devices/speakers.rs::find_builtin_output_device()` explicitly *skips* BlackHole/VB-Audio/Loopback/virtual devices in favour of built-in hardware speakers (stable sample rate for mixing). If a task suggests installing BlackHole, that's stale guidance.
 - **Ad-hoc signing gotcha**: local dev builds are ad-hoc signed (`signingIdentity: "-"`), so every rebuild produces a new binary signature. macOS TCC treats each rebuild as an unrecognized app, so permissions granted to a previous build don't carry over — if system audio silently stops working after a rebuild, re-grant the audio-capture permission for the freshly-built binary and fully restart the app before assuming there's a code regression.
 
 ### Windows
@@ -418,9 +422,9 @@ $env:RUST_LOG="debug"; ./clean_run_windows.bat
 1. **Audio Chunk Size**: Pipeline expects consistent 48kHz sample rate. Resampling happens at capture time.
 
 2. **Platform Audio Quirks**:
-   - macOS: ScreenCaptureKit requires macOS 13+, needs screen recording permission
+   - macOS: Core Audio process taps require macOS 14.4+ and the separate "Audio Recording" TCC permission
    - Windows: WASAPI exclusive mode can conflict with other apps
-   - System audio requires virtual device (BlackHole on macOS, WASAPI loopback on Windows)
+   - System audio needs no virtual device on macOS (process tap); Windows uses WASAPI loopback
 
 3. **Whisper Model Loading**: Models are loaded once and cached. Changing models requires app restart or manual unload/reload.
 
@@ -434,7 +438,13 @@ $env:RUST_LOG="debug"; ./clean_run_windows.bat
 
 8. **No speaker diarization**: transcripts aren't attributed to a speaker. Features that reason about "the interviewer's question" (Ask, live detection) infer it from phrasing alone — there's no data-level way to distinguish interviewer speech from the candidate's own speech.
 
-9. **Repo indexing requires an external tool**: `clone_and_index_repo` depends on the `cbm` CLI being installed separately; `check_cbm_installed` gates the feature in the UI rather than failing silently.
+9. **Repo indexing requires an external tool**: `clone_and_index_repo` depends on the `cbm` CLI being installed separately; `check_cbm_installed` gates the feature in the UI rather than failing silently. Note the repo documents no install source for `cbm` anywhere — if a task depends on it, confirm with the user rather than guessing at a package.
+
+10. **Stale ScreenCaptureKit comments in the audio code**: several doc comments in `audio/devices/speakers.rs` and `audio/devices/platform/macos.rs` still describe system capture as "ScreenCaptureKit". That is historical — the live implementation is Core Audio process taps (`audio/capture/core_audio.rs`). Trust the implementation, not those comments, and don't propagate the ScreenCaptureKit framing into new code or docs.
+
+11. **Auto-updater is disabled**: the `updater` block was removed from `tauri.conf.json` after the fork, since the upstream endpoint and signing key belonged to Zackriya Solutions. The `tauri-plugin-updater` registration and the six frontend components that use it are still wired up — `updateService.checkForUpdates` try/catches, so it degrades quietly. Re-enabling needs a fresh minisign keypair generated by the user.
+
+12. **This is a fork; attribution is load-bearing**: Komakdast is an MIT fork of Meetily by Zackriya Solutions. `LICENSE.md` must retain the original `Copyright (c) 2024 Zackriya Solutions` line alongside the fork's, and the README's fork/non-affiliation note must stay. The `whisper.cpp` submodule (`.gitmodules`) and the ffmpeg binaries (`src-tauri/build/ffmpeg.rs`) legitimately still point at Zackriya-owned repos — those are real dependencies, not stale branding, and rewriting them breaks the build.
 
 ## Repository-Specific Conventions
 

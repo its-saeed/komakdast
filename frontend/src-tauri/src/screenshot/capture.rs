@@ -115,7 +115,7 @@ pub async fn capture_screenshot(target_id: String) -> Result<String, String> {
 }
 
 /// Captures the topmost ordinary application window beneath the current mouse pointer.
-/// Meetily-owned windows are skipped so invoking the shortcut over the answer overlay
+/// Komakdast-owned windows are skipped so invoking the shortcut over the answer overlay
 /// still targets the application behind it.
 #[tauri::command]
 pub async fn capture_window_under_cursor() -> Result<CapturedWindow, String> {

@@ -1,8 +1,8 @@
 # Mock Interview Scenarios
 
-Scenario files for `scripts/mock_interview.py`, used to test Meetily's Ask / Live Question
+Scenario files for `scripts/mock_interview.py`, used to test Komakdast's Ask / Live Question
 Detection against a repeatable "someone asking interview questions" source, without a real
-second person. Meetily's system-audio capture taps whatever the system is currently
+second person. Komakdast's system-audio capture taps whatever the system is currently
 outputting, so no virtual audio device is needed - the script just speaks through the default
 output device via macOS's built-in `say`.
 
@@ -34,7 +34,7 @@ the scenario or line level, or pass `--voice`, to override it. List installed vo
 
 ## Workflow
 
-1. Start a Meetily recording.
+1. Start a Komakdast recording.
 2. Run `python mock_interview.py mock_interviews/<scenario>.yaml` from another terminal.
 3. Once it's done (or at any point during it), click "Extract Questions" and check what got
    detected - especially whether related, closely-spaced questions were combined into one
@@ -49,5 +49,5 @@ Space/Enter/Right Arrow = next, `b`/Left Arrow = back, `r` = replay, a line numb
 `q` = quit. Multi-digit line numbers are accepted automatically after a short pause. The UI
 falls back to plain line-by-line output when its output is redirected or `NO_COLOR` is set.
 
-The script is standalone - it doesn't control Meetily directly, just plays audio for it to
+The script is standalone - it doesn't control Komakdast directly, just plays audio for it to
 pick up.

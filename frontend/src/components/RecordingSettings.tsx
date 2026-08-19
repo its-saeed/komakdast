@@ -108,11 +108,11 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
       const result = await invoke<boolean>('trigger_system_audio_permission_command');
       if (result) {
         toast.success('System audio permission request sent', {
-          description: 'If a system dialog appeared, respond to it, then fully quit and restart Meetily for it to take effect.',
+          description: 'If a system dialog appeared, respond to it, then fully quit and restart Komakdast for it to take effect.',
         });
       } else {
         toast.error('System audio permission was not granted', {
-          description: 'Enable it in System Settings > Privacy & Security > Audio Recording, then fully quit and restart Meetily.',
+          description: 'Enable it in System Settings > Privacy & Security > Audio Recording, then fully quit and restart Komakdast.',
         });
       }
     } catch (error) {

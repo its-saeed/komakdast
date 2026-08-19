@@ -144,7 +144,7 @@ class TerminalUI:
         }.get(state, (self.MUTED, state.upper()))
 
         output = ["\033[2J\033[H"]
-        output.append(f"  {self.BOLD}{self.CYAN}MEETILY{self.RESET}  {self.MUTED}/ MOCK INTERVIEW{self.RESET}")
+        output.append(f"  {self.BOLD}{self.CYAN}KOMAKDAST{self.RESET}  {self.MUTED}/ MOCK INTERVIEW{self.RESET}")
         output.append(f"  {self.BOLD}{self.scenario.stem.replace('-', ' ').title()}{self.RESET}")
         output.append("")
         output.append(f"  {progress}  {self.BOLD}{index + 1:02d}/{len(lines):02d}{self.RESET}   {self.DIM}{mode}{self.RESET}")

@@ -1,5 +1,5 @@
 //! Clone + index a clipboard-detected GitHub repo via `git` and the external
-//! `codebase-memory-mcp` CLI. Meetily stores no code or index data itself.
+//! `codebase-memory-mcp` CLI. Komakdast stores no code or index data itself.
 
 use serde::Serialize;
 use std::path::PathBuf;

@@ -1,6 +1,6 @@
 -- Interview mode clipboard-detected GitHub repo indexing: an opt-in toggle (off by
 -- default) plus a single-row table tracking whichever repo is currently cloned/indexed
--- via the external codebase-memory-mcp tool. Meetily stores no code/index data itself —
+-- via the external codebase-memory-mcp tool. Komakdast stores no code/index data itself —
 -- only enough metadata to show status in Settings and to gate whether Ask should query it.
 ALTER TABLE settings ADD COLUMN interviewClipboardWatchEnabled INTEGER NOT NULL DEFAULT 0;
 
