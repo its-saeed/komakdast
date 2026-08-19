@@ -63,7 +63,10 @@ export function GlobalInterviewShortcuts() {
     answerQuestionDirectly,
     answerFromScreenshot,
     answerDetectedQuestion,
+    generateInterviewCheckpoint,
+    answerCheckpointQuestion,
     isExtracting,
+    isGeneratingCheckpoint,
   } = useTranscripts();
   const [settings, setSettings] = useState<InterviewShortcutSettings>(() => (
     loadInterviewShortcutSettings()
@@ -83,6 +86,9 @@ export function GlobalInterviewShortcuts() {
     answerQuestionDirectly,
     answerFromScreenshot,
     answerDetectedQuestion,
+    generateInterviewCheckpoint,
+    answerCheckpointQuestion,
+    isGeneratingCheckpoint,
   });
 
   useEffect(() => {
@@ -95,14 +101,20 @@ export function GlobalInterviewShortcuts() {
       answerQuestionDirectly,
       answerFromScreenshot,
       answerDetectedQuestion,
+      generateInterviewCheckpoint,
+      answerCheckpointQuestion,
+      isGeneratingCheckpoint,
     };
   }, [
     answerDetectedQuestion,
+    answerCheckpointQuestion,
     answerFromScreenshot,
     answerQuestionDirectly,
     detectedQuestions,
     extractAndAnswerNow,
+    generateInterviewCheckpoint,
     isExtracting,
+    isGeneratingCheckpoint,
     recordingState.isRecording,
     transcripts,
   ]);
@@ -228,12 +240,30 @@ export function GlobalInterviewShortcuts() {
     }
   }, []);
 
+  const runSummarizeSoFar = useCallback(async () => {
+    const current = actionStateRef.current;
+    if (!current.isRecording) {
+      await setAiAnswerOverlayStatus({
+        state: 'error',
+        message: 'Start an interview before creating a checkpoint.',
+      });
+      toast.info('Start an interview before using Summarize so far.');
+      return;
+    }
+    if (current.isGeneratingCheckpoint) return;
+    await current.generateInterviewCheckpoint();
+  }, []);
+
   useEffect(() => {
     if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
 
     const unlisten = listen<AiOverlayAction>(AI_OVERLAY_ACTION_EVENT, event => {
       if (event.payload.type === 'extract-and-answer') {
         void runExtractAndAnswer();
+      } else if (event.payload.type === 'summarize-so-far') {
+        void runSummarizeSoFar();
+      } else if (event.payload.type === 'answer-checkpoint-question') {
+        void actionStateRef.current.answerCheckpointQuestion(event.payload.questionId);
       } else if (event.payload.type === 'ask-transcript-line') {
         void runDirectAnswer(event.payload.question);
       } else if (event.payload.type === 'overlay-ready') {
@@ -245,7 +275,7 @@ export function GlobalInterviewShortcuts() {
     return () => {
       void unlisten.then(dispose => dispose());
     };
-  }, [runDirectAnswer, runExtractAndAnswer]);
+  }, [runDirectAnswer, runExtractAndAnswer, runSummarizeSoFar]);
 
   useEffect(() => {
     if (!settings.enabled || typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
@@ -259,6 +289,9 @@ export function GlobalInterviewShortcuts() {
         switch (action) {
           case 'extractAndAnswer':
             await runExtractAndAnswer();
+            return;
+          case 'summarizeSoFar':
+            await runSummarizeSoFar();
             return;
           case 'askAgain': {
             const latestQuestion = current.detectedQuestions
@@ -402,7 +435,7 @@ export function GlobalInterviewShortcuts() {
         }
       });
     };
-  }, [runExtractAndAnswer, settings]);
+  }, [runExtractAndAnswer, runSummarizeSoFar, settings]);
 
   return (
     <Dialog open={isFailureDialogOpen} onOpenChange={handleFailureDialogOpenChange}>

@@ -1,5 +1,6 @@
 export type InterviewShortcutAction =
   | 'extractAndAnswer'
+  | 'summarizeSoFar'
   | 'captureWindowUnderCursor'
   | 'showLatestOverlay'
   | 'moveOverlayLeft'
@@ -35,6 +36,13 @@ export const INTERVIEW_SHORTCUT_DEFINITIONS: InterviewShortcutDefinition[] = [
     description: 'Find the newest complete question and answer it.',
     category: 'Interview actions',
     defaultShortcut: 'Control+Shift+A',
+  },
+  {
+    action: 'summarizeSoFar',
+    label: 'Summarize so far',
+    description: 'Create a checkpoint summary and extract newly asked questions.',
+    category: 'Interview actions',
+    defaultShortcut: 'Control+Shift+M',
   },
   {
     action: 'askAgain',

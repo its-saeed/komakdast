@@ -14,10 +14,28 @@ const AI_OVERLAY_RESTORE_MAIN_KEY = 'komakdast:ai-overlay-restore-main';
 export type AiOverlayControl = 'scroll-up' | 'scroll-down';
 export type AiOverlayAction =
   | { type: 'extract-and-answer' }
+  | { type: 'summarize-so-far' }
+  | { type: 'answer-checkpoint-question'; questionId: string }
   | { type: 'ask-transcript-line'; question: string }
   | { type: 'overlay-ready' }
   | { type: 'hide-overlay' };
-export type AiOverlayStatusState = 'listening' | 'extracting' | 'error';
+export type AiOverlayStatusState = 'listening' | 'extracting' | 'summarizing' | 'error';
+
+export type AiOverlayFeedEntry =
+  | {
+    id: string;
+    kind: 'answer';
+    question: string;
+    content: string;
+    createdAt: number;
+  }
+  | {
+    id: string;
+    kind: 'checkpoint';
+    summary: string;
+    questions: Array<{ id: string; text: string }>;
+    createdAt: number;
+  };
 
 export interface AiOverlayTranscriptLine {
   time: string;
@@ -33,6 +51,7 @@ export interface AiOverlayPayload {
   answer?: string;
   question?: string;
   transcript?: AiOverlayTranscriptLine[];
+  entry?: AiOverlayFeedEntry;
 }
 
 interface OverlayTranscriptSource {

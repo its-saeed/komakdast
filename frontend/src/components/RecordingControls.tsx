@@ -105,6 +105,9 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
   const extractAndAnswerShortcut = interviewShortcuts.enabled
     ? formatShortcut(interviewShortcuts.bindings.extractAndAnswer)
     : null;
+  const summarizeSoFarShortcut = interviewShortcuts.enabled
+    ? formatShortcut(interviewShortcuts.bindings.summarizeSoFar)
+    : null;
 
   const currentTime = 0;
   const duration = 0;
@@ -606,6 +609,11 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
                           <FileText className="h-4 w-4" aria-hidden="true" />
                         )}
                         {isGeneratingCheckpoint ? 'Summarizing…' : 'Summarize so far'}
+                        {summarizeSoFarShortcut && (
+                          <kbd className="ml-1 rounded border border-violet-300/60 bg-white/60 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700">
+                            {summarizeSoFarShortcut}
+                          </kbd>
+                        )}
                       </button>
 
                       <button

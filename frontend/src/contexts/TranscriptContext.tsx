@@ -849,9 +849,17 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
   // screenshot extraction) as an inline ai_answer Transcript entry, interleaved right
   // after the last real transcript segment.
   const appendAiAnswerEntry = useCallback((result: InterviewAnswerResult, replaceEntryId?: string) => {
+    const overlayEntryId = `overlay-answer-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     void updateAiAnswerOverlay({
       answer: result.answer,
       question: result.question_context,
+      entry: {
+        id: overlayEntryId,
+        kind: 'answer',
+        question: result.question_context,
+        content: result.answer,
+        createdAt: Date.now(),
+      },
     });
 
     if (replaceEntryId) {
@@ -1097,6 +1105,10 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
 
     isGeneratingCheckpointRef.current = true;
     setIsGeneratingCheckpoint(true);
+    void setAiAnswerOverlayStatus({
+      state: 'summarizing',
+      message: 'Summarizing the interview so far…',
+    });
     try {
       const result = await invoke<{ summary: string; questions: string[] }>('summarize_interview_so_far', {
         transcriptText,
@@ -1124,10 +1136,27 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
         )),
       ].slice(-MAX_QUESTION_HISTORY);
       setInterviewCheckpoint(checkpoint);
+      void updateAiAnswerOverlay({
+        entry: {
+          id: `overlay-checkpoint-${generatedAt}`,
+          kind: 'checkpoint',
+          summary: checkpoint.summary,
+          questions: checkpoint.questions.map(question => ({
+            id: question.id,
+            text: question.text,
+          })),
+          createdAt: generatedAt,
+        },
+      });
+      void setAiAnswerOverlayStatus({
+        state: 'listening',
+        message: 'Checkpoint ready · listening continues.',
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error('Failed to generate interview checkpoint:', message);
       toast.error(message || 'Failed to summarize the interview so far.');
+      void setAiAnswerOverlayStatus({ state: 'error', message });
     } finally {
       isGeneratingCheckpointRef.current = false;
       setIsGeneratingCheckpoint(false);
@@ -1189,10 +1218,26 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       };
       interviewCheckpointRef.current = answeredCheckpoint;
       setInterviewCheckpoint(answeredCheckpoint);
+      void updateAiAnswerOverlay({
+        answer: result.answer,
+        question: target.text,
+        entry: {
+          id: `overlay-checkpoint-answer-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          kind: 'answer',
+          question: target.text,
+          content: result.answer,
+          createdAt: Date.now(),
+        },
+      });
+      void setAiAnswerOverlayStatus({
+        state: 'listening',
+        message: 'Answer ready · listening continues.',
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error('Failed to answer checkpoint question:', message);
       toast.error(message || 'Failed to answer the checkpoint question.');
+      void setAiAnswerOverlayStatus({ state: 'error', message });
       const latest = interviewCheckpointRef.current ?? answeringCheckpoint;
       const restoredCheckpoint: InterviewCheckpoint = {
         ...latest,

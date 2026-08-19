@@ -195,11 +195,11 @@ export function AiAnswerCard({
 }: AiAnswerCardProps) {
   const isOverlay = appearance === 'overlay';
   const { scale } = useAnswerFontSize();
-  const baseBodySize = isOverlay ? 24 : 17;
+  const baseBodySize = isOverlay ? 16 : 17;
   const answerTypography = {
     '--answer-body-size': `${baseBodySize * scale}px`,
-    '--answer-heading-size': `${(isOverlay ? 24 : 18) * scale}px`,
-    '--answer-line-height': isOverlay ? '1.5' : '1.65',
+    '--answer-heading-size': `${18 * scale}px`,
+    '--answer-line-height': isOverlay ? '1.55' : '1.65',
   } as React.CSSProperties;
   const answerBodyStyle = {
     fontSize: 'var(--answer-body-size)',
