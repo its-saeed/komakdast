@@ -402,7 +402,13 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        // Updater is disabled in this fork. The upstream endpoint and minisign
+        // key belonged to Zackriya Solutions, so `plugins.updater` was removed
+        // from tauri.conf.json. This plugin deserializes that config at init and
+        // panics when it is absent, so the registration has to go with it.
+        // To re-enable: generate a minisign keypair, restore the `plugins.updater`
+        // block pointing at this fork's releases, then uncomment the line below.
+        // .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
